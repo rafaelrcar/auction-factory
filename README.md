@@ -1,5 +1,3 @@
-* [ ] 
-
 # Leilões Descentralizados: DApp com Contract Factory
 
 Projeto final da disciplina **INF17402: Blockchains e Smart Contracts** (UFES, Profa. Roberta Lima Gomes).
