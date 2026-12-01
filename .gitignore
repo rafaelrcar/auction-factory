@@ -1,0 +1,24 @@
+# Dependências
+node_modules/
+frontend/node_modules/
+
+# Hardhat
+artifacts/
+cache/
+typechain-types/
+coverage/
+coverage.json
+
+# Build do frontend
+frontend/dist/
+
+# Segredos e ambiente
+.env
+.env.*
+
+# Sistema / editor
+.DS_Store
+Thumbs.db
+*.log
+
+# Observação: frontend/src/contracts/*.json (endereço + ABIs) DEVEM ser commitados

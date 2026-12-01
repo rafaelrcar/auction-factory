@@ -1,0 +1,497 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { parseEther } from "ethers";
+import Header from "./components/Header.jsx";
+import CreateAuctionForm from "./components/CreateAuctionForm.jsx";
+import AuctionCard from "./components/AuctionCard.jsx";
+import ActivityPanel from "./components/ActivityPanel.jsx";
+import Toasts from "./components/Toasts.jsx";
+import {
+  DEPLOY_CHAIN_ID,
+  FACTORY_ADDRESS,
+  createProvider,
+  formatEth,
+  getAuction,
+  getFactory,
+  networkName,
+  parseError,
+  parseInfo,
+  sameAddress,
+  shortAddress,
+  switchNetwork,
+} from "./lib/ethereum.js";
+
+const FILTERS = {
+  all: "Todos",
+  active: "Ativos",
+  expired: "Vencidos",
+  ended: "Encerrados",
+};
+
+export default function App() {
+  const hasWallet = typeof window !== "undefined" && !!window.ethereum;
+  const [provider] = useState(() => (hasWallet ? createProvider() : null));
+
+  const [account, setAccount] = useState(null);
+  const [chainId, setChainId] = useState(null);
+  const [factoryOk, setFactoryOk] = useState(null); // null = verificando
+  const [auctions, setAuctions] = useState([]);
+  const [pending, setPending] = useState({}); // endereço do leilão -> bigint
+  const [activity, setActivity] = useState([]);
+  const [toasts, setToasts] = useState([]);
+  const [pulses, setPulses] = useState({}); // destaque visual de cards atualizados
+  const [loading, setLoading] = useState(false);
+  const [endingExpired, setEndingExpired] = useState(false);
+  const [filter, setFilter] = useState("all");
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+
+  // Refs para que os handlers de eventos sempre vejam o estado mais recente
+  const accountRef = useRef(account);
+  const auctionsRef = useRef(auctions);
+  const seenEvents = useRef(new Set());
+  accountRef.current = account;
+  auctionsRef.current = auctions;
+
+  const ready = !!provider && chainId === DEPLOY_CHAIN_ID && factoryOk === true;
+
+  // Relógio para a contagem regressiva
+  useEffect(() => {
+    const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  // ------------------------------------------------------------------
+  // Toasts e painel de atividade
+  // ------------------------------------------------------------------
+  const pushToast = useCallback((text, kind = "info") => {
+    const id = `${Date.now()}-${Math.random()}`;
+    setToasts((t) => [...t, { id, text, kind }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 6000);
+  }, []);
+
+  const dismissToast = useCallback((id) => {
+    setToasts((t) => t.filter((x) => x.id !== id));
+  }, []);
+
+  const pushActivity = useCallback((entry) => {
+    setActivity((a) =>
+      [{ id: `${Date.now()}-${Math.random()}`, time: new Date(), ...entry }, ...a].slice(0, 50)
+    );
+  }, []);
+
+  const pulse = useCallback((address) => {
+    const key = address.toLowerCase();
+    setPulses((p) => ({ ...p, [key]: (p[key] ?? 0) + 1 }));
+  }, []);
+
+  // ------------------------------------------------------------------
+  // Carteira e rede
+  // ------------------------------------------------------------------
+  useEffect(() => {
+    if (!hasWallet) return;
+    const eth = window.ethereum;
+
+    // Restaura a conexão sem abrir popup
+    eth.request({ method: "eth_accounts" }).then((accs) => setAccount(accs[0] ?? null));
+    eth.request({ method: "eth_chainId" }).then((id) => setChainId(Number(id)));
+
+    const onAccounts = (accs) => setAccount(accs[0] ?? null);
+    // Recomendação da MetaMask: recarregar a página ao trocar de rede
+    const onChain = () => window.location.reload();
+    eth.on?.("accountsChanged", onAccounts);
+    eth.on?.("chainChanged", onChain);
+    return () => {
+      eth.removeListener?.("accountsChanged", onAccounts);
+      eth.removeListener?.("chainChanged", onChain);
+    };
+  }, [hasWallet]);
+
+  const connect = useCallback(async () => {
+    if (!hasWallet) {
+      pushToast("MetaMask não encontrada. Instale a extensão para continuar.", "error");
+      return null;
+    }
+    try {
+      const accs = await window.ethereum.request({ method: "eth_requestAccounts" });
+      setAccount(accs[0] ?? null);
+      return accs[0] ?? null;
+    } catch (err) {
+      pushToast(parseError(err), "error");
+      return null;
+    }
+  }, [hasWallet, pushToast]);
+
+  const handleSwitch = useCallback(async () => {
+    try {
+      await switchNetwork(DEPLOY_CHAIN_ID);
+    } catch (err) {
+      pushToast(parseError(err), "error");
+    }
+  }, [pushToast]);
+
+  // Verifica se a factory existe na rede atual
+  useEffect(() => {
+    if (!provider || chainId === null) return;
+    if (chainId !== DEPLOY_CHAIN_ID) {
+      setFactoryOk(false);
+      return;
+    }
+    let cancelled = false;
+    provider
+      .getCode(FACTORY_ADDRESS)
+      .then((code) => !cancelled && setFactoryOk(code !== "0x"))
+      .catch(() => !cancelled && setFactoryOk(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [provider, chainId]);
+
+  // ------------------------------------------------------------------
+  // Leitura de dados (factory -> getAllAuctionsInfo / getAuctionInfo)
+  // ------------------------------------------------------------------
+  const loadAuctions = useCallback(async () => {
+    if (!ready) return;
+    setLoading(true);
+    try {
+      const infos = await getFactory(provider).getAllAuctionsInfo();
+      setAuctions(infos.map(parseInfo));
+    } catch (err) {
+      pushToast(`Erro ao carregar leilões: ${parseError(err)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [ready, provider, pushToast]);
+
+  const refreshPending = useCallback(
+    async (address) => {
+      const acc = accountRef.current;
+      if (!provider || !acc) return;
+      try {
+        const value = await getAuction(address, provider).pendingReturns(acc);
+        setPending((p) => ({ ...p, [address.toLowerCase()]: value }));
+      } catch {
+        /* ignora: o card simplesmente não mostra o botão */
+      }
+    },
+    [provider]
+  );
+
+  // Atualiza um único card, consultando o leilão através da factory
+  const refreshAuction = useCallback(
+    async (address) => {
+      if (!provider) return;
+      try {
+        const info = parseInfo(await getFactory(provider).getAuctionInfo(address));
+        setAuctions((list) => {
+          const exists = list.some((a) => sameAddress(a.address, address));
+          return exists
+            ? list.map((a) => (sameAddress(a.address, address) ? info : a))
+            : [...list, info];
+        });
+        refreshPending(address);
+      } catch (err) {
+        console.error(err);
+      }
+    },
+    [provider, refreshPending]
+  );
+
+  useEffect(() => {
+    loadAuctions();
+  }, [loadAuctions]);
+
+  // Recarrega os saldos pendentes ao trocar de conta ou de lista
+  const auctionKey = useMemo(() => auctions.map((a) => a.address).join(","), [auctions]);
+  useEffect(() => {
+    setPending({});
+    if (!account) return;
+    auctionKey
+      .split(",")
+      .filter(Boolean)
+      .forEach((addr) => refreshPending(addr));
+  }, [account, auctionKey, refreshPending]);
+
+  const nameOf = (address) =>
+    auctionsRef.current.find((a) => sameAddress(a.address, address))?.itemName ??
+    shortAddress(address);
+
+  /** Evita processar o mesmo log duas vezes (ex.: reinscrição de listeners). */
+  const isNewEvent = (payload) => {
+    const log = payload?.log;
+    if (!log) return true;
+    const key = `${log.transactionHash}-${log.index}`;
+    if (seenEvents.current.has(key)) return false;
+    seenEvents.current.add(key);
+    return true;
+  };
+
+  // ------------------------------------------------------------------
+  // Captura de eventos da FACTORY: AuctionCreated e ExpiredAuctionsEnded
+  // ------------------------------------------------------------------
+  useEffect(() => {
+    if (!ready) return;
+    const factory = getFactory(provider);
+
+    const onCreated = (auction, seller, itemName, endTime, payload) => {
+      if (!isNewEvent(payload)) return;
+      refreshAuction(auction);
+      pulse(auction);
+      const text = `Novo leilão criado: "${itemName}" por ${shortAddress(seller)}`;
+      pushActivity({ type: "created", text, txHash: payload?.log?.transactionHash });
+      pushToast(text, "success");
+    };
+
+    const onExpiredEnded = (count, payload) => {
+      if (!isNewEvent(payload)) return;
+      const text = `Encerramento em lote: ${count} leilão(ões) vencido(s) encerrado(s)`;
+      pushActivity({ type: "ended", text, txHash: payload?.log?.transactionHash });
+      pushToast(text, "info");
+    };
+
+    factory.on("AuctionCreated", onCreated);
+    factory.on("ExpiredAuctionsEnded", onExpiredEnded);
+    return () => {
+      // Remove os listeners ao desmontar / trocar de rede
+      factory.off("AuctionCreated", onCreated);
+      factory.off("ExpiredAuctionsEnded", onExpiredEnded);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, provider, refreshAuction, pushActivity, pushToast, pulse]);
+
+  // ------------------------------------------------------------------
+  // Captura de eventos de CADA AUCTION: NewBid, AuctionEnded, Withdrawal
+  // ------------------------------------------------------------------
+  useEffect(() => {
+    if (!ready || !auctionKey) return;
+    const contracts = auctionKey.split(",").map((address) => {
+      const auction = getAuction(address, provider);
+
+      const onNewBid = (bidder, amount, payload) => {
+        if (!isNewEvent(payload)) return;
+        refreshAuction(address);
+        pulse(address);
+        const text = `Novo lance de ${formatEth(amount)} ETH no leilão "${nameOf(address)}"`;
+        pushActivity({
+          type: "bid",
+          text: `${text} por ${shortAddress(bidder)}`,
+          txHash: payload?.log?.transactionHash,
+        });
+        pushToast(text, "info");
+      };
+
+      const onEnded = (winner, amount, payload) => {
+        if (!isNewEvent(payload)) return;
+        refreshAuction(address);
+        pulse(address);
+        const text =
+          amount > 0n
+            ? `Leilão "${nameOf(address)}" encerrado: ${shortAddress(winner)} venceu com ${formatEth(amount)} ETH`
+            : `Leilão "${nameOf(address)}" encerrado sem lances`;
+        pushActivity({ type: "ended", text, txHash: payload?.log?.transactionHash });
+        pushToast(text, "success");
+      };
+
+      const onWithdrawal = (bidder, amount, payload) => {
+        if (!isNewEvent(payload)) return;
+        refreshPending(address);
+        const text = `${shortAddress(bidder)} retirou ${formatEth(amount)} ETH do leilão "${nameOf(address)}"`;
+        pushActivity({ type: "withdraw", text, txHash: payload?.log?.transactionHash });
+        if (sameAddress(bidder, accountRef.current)) pushToast(text, "success");
+      };
+
+      auction.on("NewBid", onNewBid);
+      auction.on("AuctionEnded", onEnded);
+      auction.on("Withdrawal", onWithdrawal);
+      return auction;
+    });
+
+    return () => {
+      contracts.forEach((c) => c.removeAllListeners());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, provider, auctionKey, refreshAuction, refreshPending, pushActivity, pushToast, pulse]);
+
+  // ------------------------------------------------------------------
+  // Transações
+  // ------------------------------------------------------------------
+  /** Envia uma transação com tratamento de erros padronizado. */
+  const sendTx = useCallback(
+    async (buildTx, afterConfirm) => {
+      let acc = accountRef.current;
+      if (!acc) acc = await connect();
+      if (!acc) return false;
+      if (chainId !== DEPLOY_CHAIN_ID) {
+        pushToast(`Troque para a rede ${networkName(DEPLOY_CHAIN_ID)}.`, "error");
+        return false;
+      }
+      try {
+        // Sem ETH a carteira recusa qualquer transação (até as que só pagam gás)
+        const balance = await provider.getBalance(acc);
+        if (balance === 0n) {
+          pushToast(
+            `Sua conta ${shortAddress(acc)} não tem ETH na rede ${networkName(chainId)}. ` +
+              "Use uma conta com saldo ou envie ETH para ela.",
+            "error"
+          );
+          return false;
+        }
+        const signer = await provider.getSigner();
+        const tx = await buildTx(signer);
+        pushToast("Transação enviada, aguardando confirmação...", "info");
+        await tx.wait();
+        afterConfirm?.();
+        return true;
+      } catch (err) {
+        pushToast(parseError(err), "error");
+        return false;
+      }
+    },
+    [connect, chainId, provider, pushToast]
+  );
+
+  const handleCreate = ({ name, description, minBid, minutes }) =>
+    sendTx(
+      (signer) =>
+        getFactory(signer).createAuction(
+          name,
+          description,
+          parseEther(minBid),
+          BigInt(Math.round(Number(minutes) * 60))
+        ),
+      loadAuctions
+    );
+
+  const handleBid = (address, valueEth) =>
+    sendTx(
+      (signer) => getAuction(address, signer).bid({ value: parseEther(valueEth) }),
+      () => refreshAuction(address)
+    );
+
+  const handleWithdraw = (address) =>
+    sendTx(
+      (signer) => getAuction(address, signer).withdraw(),
+      () => refreshPending(address)
+    );
+
+  const handleEnd = (address) =>
+    sendTx(
+      (signer) => getAuction(address, signer).end(),
+      () => refreshAuction(address)
+    );
+
+  const handleEndExpired = async () => {
+    setEndingExpired(true);
+    await sendTx((signer) => getFactory(signer).endExpiredAuctions(), loadAuctions);
+    setEndingExpired(false);
+  };
+
+  // ------------------------------------------------------------------
+  // Renderização
+  // ------------------------------------------------------------------
+  const statusOf = (a) => (a.ended ? "ended" : now >= a.endTime ? "expired" : "active");
+  const expiredCount = auctions.filter((a) => statusOf(a) === "expired").length;
+  const visible = [...auctions]
+    .reverse()
+    .filter((a) => filter === "all" || statusOf(a) === filter);
+
+  return (
+    <div className="app">
+      <Header
+        account={account}
+        chainId={chainId}
+        hasWallet={hasWallet}
+        onConnect={connect}
+        onSwitch={handleSwitch}
+      />
+
+      <main className="container">
+        {!hasWallet && (
+          <div className="notice notice-error">
+            Para usar a DApp instale a extensão{" "}
+            <a href="https://metamask.io/download/" target="_blank" rel="noreferrer">
+              MetaMask
+            </a>{" "}
+            e recarregue a página.
+          </div>
+        )}
+
+        {hasWallet && chainId === DEPLOY_CHAIN_ID && factoryOk === false && (
+          <div className="notice notice-error">
+            Nenhum contrato AuctionFactory encontrado em {shortAddress(FACTORY_ADDRESS)} na rede{" "}
+            {networkName(chainId)}. Rode o script de deploy e recarregue a página.
+          </div>
+        )}
+
+        <div className="layout">
+          <section className="main-col">
+            <div className="toolbar">
+              <h2>Leilões</h2>
+              <div className="filters">
+                {Object.entries(FILTERS).map(([key, label]) => (
+                  <button
+                    key={key}
+                    className={`chip ${filter === key ? "chip-active" : ""}`}
+                    onClick={() => setFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="toolbar-actions">
+                <button className="btn btn-ghost" onClick={loadAuctions} disabled={!ready || loading}>
+                  {loading ? "Carregando..." : "Atualizar"}
+                </button>
+                <button
+                  className="btn btn-warning"
+                  onClick={handleEndExpired}
+                  disabled={!ready || endingExpired || expiredCount === 0}
+                  title="Chama endExpiredAuctions() da factory"
+                >
+                  {endingExpired
+                    ? "Encerrando..."
+                    : `Encerrar leilões vencidos${expiredCount ? ` (${expiredCount})` : ""}`}
+                </button>
+              </div>
+            </div>
+
+            {ready && !loading && visible.length === 0 && (
+              <div className="empty">
+                {auctions.length === 0
+                  ? "Nenhum leilão criado ainda. Crie o primeiro ao lado!"
+                  : "Nenhum leilão neste filtro."}
+              </div>
+            )}
+
+            <div className="grid">
+              {visible.map((a) => (
+                <AuctionCard
+                  key={a.address}
+                  auction={a}
+                  status={statusOf(a)}
+                  now={now}
+                  account={account}
+                  pending={pending[a.address.toLowerCase()] ?? 0n}
+                  pulse={pulses[a.address.toLowerCase()] ?? 0}
+                  onBid={handleBid}
+                  onWithdraw={handleWithdraw}
+                  onEnd={handleEnd}
+                />
+              ))}
+            </div>
+          </section>
+
+          <aside className="side-col">
+            <CreateAuctionForm onCreate={handleCreate} disabled={!ready} />
+            <ActivityPanel items={activity} chainId={chainId} onClear={() => setActivity([])} />
+          </aside>
+        </div>
+      </main>
+
+      <footer className="footer">
+        AuctionFactory: <code>{FACTORY_ADDRESS}</code> ({networkName(DEPLOY_CHAIN_ID)}) · INF17402
+        Blockchains e Smart Contracts, UFES
+      </footer>
+
+      <Toasts items={toasts} onDismiss={dismissToast} />
+    </div>
+  );
+}
