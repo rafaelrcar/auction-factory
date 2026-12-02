@@ -18,7 +18,7 @@ const STATUS_LABEL = {
 };
 
 /** Card de um leilão com as ações disponíveis para a conta conectada. */
-export default function AuctionCard({ auction, status, now, account, pending, pulse, onBid, onWithdraw, onEnd }) {
+export default function AuctionCard({ auction, status, now, account, pending, didBid, pulse, onBid, onWithdraw, onEnd }) {
   const [bidValue, setBidValue] = useState("");
   const [busy, setBusy] = useState(null); // ação em andamento
   const [flash, setFlash] = useState(false);
@@ -37,6 +37,18 @@ export default function AuctionCard({ auction, status, now, account, pending, pu
   const remaining = auction.endTime - now;
   const urgent = status === "active" && remaining <= 60;
   const contractLink = explorerUrl(DEPLOY_CHAIN_ID, "address", auction.address);
+
+  // Situação da conta conectada neste leilão (só para quem deu lance)
+  let myStatus = null;
+  if (isLeader) {
+    myStatus = status === "active"
+      ? { text: "Você está vencendo", kind: "leading" }
+      : { text: "Você venceu", kind: "won" };
+  } else if (didBid) {
+    myStatus = status === "active"
+      ? { text: "Seu lance foi superado", kind: "outbid" }
+      : { text: "Você não venceu", kind: "lost" };
+  }
 
   // Sugestão de próximo lance: o mínimo ou um pouco acima do maior lance
   const suggested = hasBids ? (auction.highestBid * 110n) / 100n : auction.minBid;
@@ -74,6 +86,12 @@ export default function AuctionCard({ auction, status, now, account, pending, pu
 
       <div className="card-body">
         <div>
+          {myStatus && (
+            <span className={`my-status my-status-${myStatus.kind}`}>
+              {myStatus.kind === "won" && <IconTrophy size={13} />}
+              {myStatus.text}
+            </span>
+          )}
           <h3 className="card-title" title={auction.itemName}>
             {auction.itemName}
           </h3>

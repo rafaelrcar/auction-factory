@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Interface, parseEther, zeroPadValue } from "ethers";
+import { Interface, dataSlice, getAddress, parseEther } from "ethers";
 import Header from "./components/Header.jsx";
 import CreateAuctionForm from "./components/CreateAuctionForm.jsx";
 import AuctionCard from "./components/AuctionCard.jsx";
@@ -57,7 +57,16 @@ export default function App() {
   const [endingExpired, setEndingExpired] = useState(false);
   const [filter, setFilter] = useState("all");
   const [tab, setTab] = useState("all");
-  const [myBids, setMyBids] = useState(() => new Set()); // leilões em que a conta deu lance
+  const [bidLog, setBidLog] = useState([]); // todos os lances (eventos NewBid) da factory atual
+
+  /** Junta lances novos ao histórico, sem duplicar o mesmo evento. */
+  const mergeBids = useCallback((items) => {
+    setBidLog((prev) => {
+      const keys = new Set(prev.map((b) => b.key));
+      const fresh = items.filter((b) => !keys.has(b.key));
+      return fresh.length ? [...prev, ...fresh] : prev;
+    });
+  }, []);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
 
   // Refs para que os handlers de eventos sempre vejam o estado mais recente
@@ -226,35 +235,41 @@ export default function App() {
       .forEach((addr) => refreshPending(addr));
   }, [account, auctionKey, refreshPending]);
 
-  // "Meus lances": o contrato não guarda a lista de licitantes, então buscamos
-  // na blockchain os eventos NewBid passados filtrando pelo bidder (parâmetro indexed)
+  // Histórico de lances: o contrato guarda só o MAIOR lance de cada leilão, então
+  // lemos na blockchain todos os eventos NewBid emitidos desde o deploy da factory.
+  // Serve para o volume total, o número de lances e a aba "Meus lances".
   useEffect(() => {
-    setMyBids(new Set());
-  }, [account]);
-
-  useEffect(() => {
-    if (!ready || !account || !auctionKey) return;
+    if (!ready || !auctionKey) return;
     let cancelled = false;
     provider
       .getLogs({
         address: auctionKey.split(","),
-        topics: [NEW_BID_TOPIC, zeroPadValue(account, 32)],
+        topics: [NEW_BID_TOPIC],
         fromBlock: DEPLOY_BLOCK,
         toBlock: "latest",
       })
       .then((logs) => {
         if (cancelled) return;
-        setMyBids((prev) => {
-          const next = new Set(prev);
-          logs.forEach((log) => next.add(log.address.toLowerCase()));
-          return next;
-        });
+        mergeBids(
+          logs.map((log) => ({
+            key: `${log.transactionHash}-${log.index}`,
+            auction: log.address.toLowerCase(),
+            bidder: getAddress(dataSlice(log.topics[1], 12)), // bidder é indexed
+            amount: BigInt(log.data), // amount é o único campo não indexado
+          }))
+        );
       })
       .catch((err) => console.warn("Não foi possível buscar o histórico de lances:", err));
     return () => {
       cancelled = true;
     };
-  }, [ready, provider, account, auctionKey]);
+  }, [ready, provider, auctionKey, mergeBids]);
+
+  // Leilões em que a conta conectada deu lance
+  const myBids = useMemo(
+    () => new Set(bidLog.filter((b) => sameAddress(b.bidder, account)).map((b) => b.auction)),
+    [bidLog, account]
+  );
 
   const nameOf = (address) =>
     auctionsRef.current.find((a) => sameAddress(a.address, address))?.itemName ??
@@ -315,9 +330,12 @@ export default function App() {
         if (!isNewEvent(payload)) return;
         refreshAuction(address);
         pulse(address);
-        // Lance da própria conta: passa a aparecer em "Meus lances" na hora
-        if (sameAddress(bidder, accountRef.current)) {
-          setMyBids((prev) => new Set(prev).add(address.toLowerCase()));
+        // Entra no histórico na hora: atualiza volume, contagem e "Meus lances"
+        const log = payload?.log;
+        if (log) {
+          mergeBids([
+            { key: `${log.transactionHash}-${log.index}`, auction: address.toLowerCase(), bidder, amount },
+          ]);
         }
         const text = `Novo lance de ${formatEth(amount)} ETH no leilão "${nameOf(address)}"`;
         pushActivity({
@@ -391,7 +409,7 @@ export default function App() {
       contracts.forEach((c) => c.removeAllListeners());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, provider, auctionKey, refreshAuction, refreshPending, pushActivity, pushToast, pulse]);
+  }, [ready, provider, auctionKey, refreshAuction, refreshPending, pushActivity, pushToast, pulse, mergeBids]);
 
   // ------------------------------------------------------------------
   // Transações
@@ -496,8 +514,8 @@ export default function App() {
 
   const inTab = {
     all: () => true,
-    // Leilões ativos com lance da conta, e também os que ainda têm valor a retirar
-    bids: (a) => !!account && hasBidOn(a) && (statusOf(a) === "active" || pendingOf(a) > 0n),
+    // Todos os leilões em que a conta deu lance, em qualquer status (use os filtros para separar)
+    bids: (a) => !!account && hasBidOn(a),
     mine: (a) => !!account && sameAddress(a.seller, account),
   };
   const tabCount = (key) => auctions.filter(inTab[key]).length;
@@ -510,7 +528,7 @@ export default function App() {
   const emptyMessage = () => {
     if (tab !== "all" && !account) return "Conecte a MetaMask para ver seus leilões e lances.";
     if (tab === "bids" && filter === "all")
-      return "Você não tem lances em leilões ativos. Dê um lance em \"Todos os leilões\".";
+      return "Você ainda não deu lances. Escolha um leilão em \"Todos os leilões\".";
     if (tab === "mine" && filter === "all")
       return "Você ainda não criou leilões. Use o formulário ao lado.";
     if (auctions.length === 0) return "Nenhum leilão criado ainda. Crie o primeiro ao lado!";
@@ -547,16 +565,16 @@ export default function App() {
               <dt>Leilões criados</dt>
               <dd>{ready ? auctions.length : "-"}</dd>
             </div>
-            <div>
+            <div title="Soma de todos os lances já dados (eventos NewBid na blockchain)">
               <dt>Volume em lances</dt>
               <dd>
-                {ready ? formatEth(auctions.reduce((sum, a) => sum + a.highestBid, 0n)) : "-"}
+                {ready ? formatEth(bidLog.reduce((sum, b) => sum + b.amount, 0n)) : "-"}
                 <small> ETH</small>
               </dd>
             </div>
             <div>
-              <dt>Eventos recebidos</dt>
-              <dd>{activity.length}</dd>
+              <dt>Lances dados</dt>
+              <dd>{ready ? bidLog.length : "-"}</dd>
             </div>
           </dl>
         </div>
@@ -668,6 +686,7 @@ export default function App() {
                   now={now}
                   account={account}
                   pending={pending[a.address.toLowerCase()] ?? 0n}
+                  didBid={!!account && hasBidOn(a)}
                   pulse={pulses[a.address.toLowerCase()] ?? 0}
                   onBid={handleBid}
                   onWithdraw={handleWithdraw}

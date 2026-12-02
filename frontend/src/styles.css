@@ -420,6 +420,20 @@ textarea { resize: vertical; min-height: 84px; }
 .countdown-urgent { background: rgba(200, 30, 30, 0.85); animation: pulse-red 1.4s infinite; }
 
 .card-body { padding: 16px 18px 14px; display: flex; flex-direction: column; gap: 14px; flex: 1; }
+.my-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 8px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+.my-status-leading { background: var(--primary-50); color: var(--primary-600); }
+.my-status-won { background: #fef3c7; color: #92400e; }
+.my-status-outbid { background: var(--warning-50); color: var(--warning); }
+.my-status-lost { background: #eef0f4; color: var(--muted); }
 .card-title { font-size: 1.05rem; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .desc {
   margin-top: 4px;
