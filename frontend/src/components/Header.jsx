@@ -5,26 +5,19 @@ import {
   shortAddress,
 } from "../lib/ethereum.js";
 import Avatar from "./Avatar.jsx";
-import { IconGavel, IconWallet } from "./Icons.jsx";
+import Logo from "./Logo.jsx";
+import { IconWallet } from "./Icons.jsx";
 
-/** Cabeçalho: conexão com a MetaMask, conta e rede atual. */
+/** Topo da faixa azul: logo, rede atual e conexão com a MetaMask. */
 export default function Header({ account, chainId, hasWallet, onConnect, onSwitch }) {
   const unsupported = chainId !== null && !isSupportedChain(chainId);
   const wrongDeploy = chainId !== null && !unsupported && chainId !== DEPLOY_CHAIN_ID;
   const warn = unsupported || wrongDeploy;
 
   return (
-    <header className="header">
-      <div className="header-inner">
-        <div className="brand">
-          <span className="logo">
-            <IconGavel size={20} />
-          </span>
-          <div>
-            <h1>Leilões Descentralizados</h1>
-            <p>Contract Factory na Ethereum</p>
-          </div>
-        </div>
+    <>
+      <div className="hero-top">
+        <Logo />
 
         <div className="wallet">
           {chainId !== null && (
@@ -59,6 +52,6 @@ export default function Header({ account, chainId, hasWallet, onConnect, onSwitc
           </button>
         </div>
       )}
-    </header>
+    </>
   );
 }

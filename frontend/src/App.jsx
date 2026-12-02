@@ -6,6 +6,7 @@ import AuctionCard from "./components/AuctionCard.jsx";
 import ActivityPanel from "./components/ActivityPanel.jsx";
 import Toasts from "./components/Toasts.jsx";
 import { IconExternal, IconFlag, IconGavel, IconRefresh } from "./components/Icons.jsx";
+import { LogoMark } from "./components/Logo.jsx";
 import {
   AUCTION_ABI,
   DEPLOY_BLOCK,
@@ -518,15 +519,15 @@ export default function App() {
 
   return (
     <div className="app">
-      <Header
-        account={account}
-        chainId={chainId}
-        hasWallet={hasWallet}
-        onConnect={connect}
-        onSwitch={handleSwitch}
-      />
-
       <section className="hero">
+        <Header
+          account={account}
+          chainId={chainId}
+          hasWallet={hasWallet}
+          onConnect={connect}
+          onSwitch={handleSwitch}
+        />
+
         <div className="hero-inner">
           <div className="hero-copy">
             <span className="eyebrow">Smart contracts na rede {networkName(DEPLOY_CHAIN_ID)}</span>
@@ -685,10 +686,8 @@ export default function App() {
 
       <footer className="footer">
         <div className="footer-inner">
-          <div className="brand brand-small">
-            <span className="logo">
-              <IconGavel size={16} />
-            </span>
+          <div className="footer-brand">
+            <LogoMark size={28} />
             <span>Leilões Descentralizados</span>
           </div>
           <div className="footer-contract">
