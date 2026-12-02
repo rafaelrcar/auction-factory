@@ -127,24 +127,82 @@ describe("AuctionFactory + Auction", function () {
     });
   });
 
-  describe("Retirada de lances superados", function () {
-    it("lance superado vai para pendingReturns e withdraw devolve o valor", async function () {
+  describe("Devolução de lances superados", function () {
+    // Implanta um licitante de teste (contrato) com o comportamento desejado ao receber ETH
+    async function deployTestBidder(mode) {
+      const TestBidder = await ethers.getContractFactory("TestBidder");
+      return TestBidder.deploy(mode); // 0 = aceita, 1 = recusa, 2 = consome o gás
+    }
+
+    it("lance superado é devolvido automaticamente e emite BidRefunded", async function () {
       const { auction, bidder1, bidder2 } = await loadFixture(deployFixture);
       const first = ethers.parseEther("0.05");
       const second = ethers.parseEther("0.08");
 
       await auction.connect(bidder1).bid({ value: first });
-      await auction.connect(bidder2).bid({ value: second });
 
-      expect(await auction.pendingReturns(bidder1.address)).to.equal(first);
-
-      const tx = auction.connect(bidder1).withdraw();
-      await expect(tx).to.changeEtherBalance(bidder1, first);
+      // O lance de bidder2 devolve o de bidder1 na mesma transação
+      const tx = auction.connect(bidder2).bid({ value: second });
+      await expect(tx).to.changeEtherBalances(
+        [bidder1, bidder2, auction],
+        [first, -second, second - first]
+      );
       await expect(tx)
-        .to.emit(auction, "Withdrawal")
+        .to.emit(auction, "BidRefunded")
         .withArgs(bidder1.address, first);
 
+      // Nada fica pendente: o contrato guarda apenas o lance vencedor
       expect(await auction.pendingReturns(bidder1.address)).to.equal(0);
+      expect(await ethers.provider.getBalance(await auction.getAddress())).to.equal(second);
+    });
+
+    it("se o licitante recusa ETH, o valor vai para pendingReturns e o leilão não trava", async function () {
+      const { auction, bidder2 } = await loadFixture(deployFixture);
+      const rejecting = await deployTestBidder(1);
+      const first = ethers.parseEther("0.05");
+      const second = ethers.parseEther("0.08");
+
+      await rejecting.bidOn(await auction.getAddress(), { value: first });
+
+      // O novo lance é aceito mesmo com a devolução falhando
+      await expect(auction.connect(bidder2).bid({ value: second }))
+        .to.emit(auction, "RefundPending")
+        .withArgs(await rejecting.getAddress(), first);
+
+      expect(await auction.highestBidder()).to.equal(bidder2.address);
+      expect(await auction.pendingReturns(await rejecting.getAddress())).to.equal(first);
+
+      // Depois de passar a aceitar ETH, o contrato retira com withdraw()
+      await rejecting.setMode(0);
+      const tx = rejecting.withdrawFrom(await auction.getAddress());
+      await expect(tx).to.changeEtherBalance(rejecting, first);
+      await expect(tx)
+        .to.emit(auction, "Withdrawal")
+        .withArgs(await rejecting.getAddress(), first);
+      expect(await auction.pendingReturns(await rejecting.getAddress())).to.equal(0);
+    });
+
+    it("licitante que consome todo o gás não impede novos lances", async function () {
+      const { auction, bidder2 } = await loadFixture(deployFixture);
+      const greedy = await deployTestBidder(2);
+      const first = ethers.parseEther("0.05");
+
+      await greedy.bidOn(await auction.getAddress(), { value: first });
+
+      await expect(auction.connect(bidder2).bid({ value: ethers.parseEther("0.08") }))
+        .to.emit(auction, "RefundPending")
+        .withArgs(await greedy.getAddress(), first);
+      expect(await auction.highestBidder()).to.equal(bidder2.address);
+    });
+
+    it("lance com gás insuficiente para a devolução reverte (não força o fallback)", async function () {
+      const { auction, bidder1, bidder2 } = await loadFixture(deployFixture);
+      await auction.connect(bidder1).bid({ value: ethers.parseEther("0.05") });
+
+      await expect(
+        auction.connect(bidder2).bid({ value: ethers.parseEther("0.08"), gasLimit: 90000 })
+      ).to.be.reverted;
+      expect(await auction.highestBidder()).to.equal(bidder1.address);
     });
 
     it("withdraw sem saldo pendente reverte", async function () {

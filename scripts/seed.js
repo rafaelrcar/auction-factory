@@ -88,7 +88,7 @@ async function main() {
 
   console.log("\nSeed concluído.");
   console.log(
-    `Contas com lances superados (podem usar "Retirar lance"): ${bidder1.address}, ${bidder3.address}`
+    `Lances superados foram devolvidos automaticamente para: ${bidder1.address}, ${bidder3.address}`
   );
 }
 

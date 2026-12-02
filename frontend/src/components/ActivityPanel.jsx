@@ -17,7 +17,7 @@ export default function ActivityPanel({ items, chainId, onClear }) {
 
       {items.length === 0 ? (
         <p className="muted">
-          Aguardando eventos da blockchain (AuctionCreated, NewBid, AuctionEnded, Withdrawal)...
+          Aguardando eventos da blockchain (AuctionCreated, NewBid, BidRefunded, AuctionEnded e outros)...
         </p>
       ) : (
         <ul>

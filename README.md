@@ -4,8 +4,8 @@ Projeto final da disciplina **INF17402: Blockchains e Smart Contracts** (UFES, P
 
 DApp de leilões em que qualquer pessoa cria um leilão de um item, outras pessoas dão lances em ETH e, ao fim do prazo, o valor vencedor é transferido automaticamente ao vendedor. Tudo roda em smart contracts na rede de teste **Sepolia**.
 
-- **Contrato AuctionFactory (Sepolia):** `0x03aE756F983B5015D5E8Db7ac707983243A59b79`
-- **Etherscan:** https://sepolia.etherscan.io/address/0x03aE756F983B5015D5E8Db7ac707983243A59b79
+- **Contrato AuctionFactory (Sepolia):** `0x59D3566d421Fa4BcecdAC41AFd7caF720E461F24`
+- **Etherscan:** https://sepolia.etherscan.io/address/0x59D3566d421Fa4BcecdAC41AFd7caF720E461F24
 - **DApp hospedada:** `https://PREENCHER`
 
 ## O problema
@@ -18,7 +18,7 @@ Cada leilão é um **smart contract independente** que custodia os lances e apli
 
 o lance só é aceito se for maior que o lance mínimo e que o maior lance atual;
 
-quem é superado pode **retirar** seu dinheiro a qualquer momento (padrão *withdraw*);
+quem é superado recebe o lance de volta **automaticamente**, na mesma transação do novo lance; se a devolução falhar (ex.: um contrato que recusa ETH), o valor fica guardado e pode ser **retirado** a qualquer momento (padrão *withdraw*), sem travar o leilão;
 
 ao fim do prazo, o leilão é encerrado e o maior lance vai direto para o vendedor;
 
@@ -47,7 +47,8 @@ Um contrato principal, a **AuctionFactory**, cria esses leilões, mantém o regi
              │ end()        │   │ end()        │   │ end()        │
              │ getInfo()    │   │ getInfo()    │   │ getInfo()    │
              └──────────────┘   └──────────────┘   └──────────────┘
-                    ▲ eventos: NewBid, Withdrawal, AuctionEnded
+                    ▲ eventos: NewBid, BidRefunded, RefundPending,
+                    │          Withdrawal, AuctionEnded
                     │
    Frontend React (ethers v6) escuta AuctionCreated (factory) e os
    eventos de cada Auction, atualiza os cards, o painel de atividade
@@ -60,6 +61,7 @@ Um contrato principal, a **AuctionFactory**, cria esses leilões, mantém o regi
 contracts/
   Auction.sol              leilão individual
   AuctionFactory.sol       contrato principal (factory)
+  test/TestBidder.sol      licitante de teste que recusa ETH ou consome o gás (só para os testes)
 test/
   AuctionFactory.test.js   testes unitários (Mocha/Chai)
 scripts/
@@ -80,9 +82,9 @@ hardhat.config.js          redes hardhat, localhost e sepolia
 | **Contract Factory**: o contrato principal cria novos contratos | [`contracts/AuctionFactory.sol`](contracts/AuctionFactory.sol), função `createAuction()`: `new Auction(msg.sender, ...)`, guarda o endereço em `auctions[]` e `isAuction`                                                                                                                                                                                                                                                                                                                           |
 | **Interação com os contratos criados**                        | `AuctionFactory.createAuction()` lê `auction.endTime()`; `getAuctionInfo()` chama `Auction(auction).getInfo()`; `getAllAuctionsInfo()` chama `getInfo()` de cada filho; `endExpiredAuctions()` lê `ended()`/`endTime()` e chama `end()` nos vencidos; `endAuction()` chama `Auction(auction).end()`                                                                                                                                                                                   |
 | **Modifiers**                                                   | `Auction.sol`: `onlyActive`, `onlySellerOrFactory`, `notSeller`, `canEnd` (além de `nonReentrant` da OpenZeppelin). `AuctionFactory.sol`: `onlyOwner`, `onlyKnownAuction`                                                                                                                                                                                                                                                                                                                    |
-| **Eventos emitidos**                                            | `AuctionFactory`: `AuctionCreated`, `ExpiredAuctionsEnded`. `Auction`: `NewBid`, `Withdrawal`, `AuctionEnded` (com parâmetros `indexed`)                                                                                                                                                                                                                                                                                                                                                       |
-| **Frontend captura e reage aos eventos**                        | [`frontend/src/App.jsx`](frontend/src/App.jsx): `useEffect` "Captura de eventos da FACTORY" (`factory.on("AuctionCreated")`, `factory.on("ExpiredAuctionsEnded")`) e "Captura de eventos de CADA AUCTION" (`auction.on("NewBid" / "AuctionEnded" / "Withdrawal")`). Cada evento atualiza o card (sem recarregar a página, com destaque visual), adiciona uma linha no painel **Atividade recente** e mostra um toast. Os listeners são removidos no cleanup (`off` / `removeAllListeners`) |
-| **Unit tests**                                                  | [`test/AuctionFactory.test.js`](test/AuctionFactory.test.js): 23 testes com Mocha/Chai, `loadFixture`, `time.increase`, `changeEtherBalance`                                                                                                                                                                                                                                                                                                                                                             |
+| **Eventos emitidos**                                            | `AuctionFactory`: `AuctionCreated`, `ExpiredAuctionsEnded`. `Auction`: `NewBid`, `BidRefunded`, `RefundPending`, `Withdrawal`, `AuctionEnded` (com parâmetros `indexed`)                                                                                                                                                                                                                                                                                                                                                       |
+| **Frontend captura e reage aos eventos**                        | [`frontend/src/App.jsx`](frontend/src/App.jsx): `useEffect` "Captura de eventos da FACTORY" (`factory.on("AuctionCreated")`, `factory.on("ExpiredAuctionsEnded")`) e "Captura de eventos de CADA AUCTION" (`auction.on("NewBid" / "BidRefunded" / "RefundPending" / "AuctionEnded" / "Withdrawal")`). A aba **Meus lances** também consulta eventos `NewBid` passados filtrando pelo `bidder` (`indexed`). Cada evento atualiza o card (sem recarregar a página, com destaque visual), adiciona uma linha no painel **Atividade recente** e mostra um toast. Os listeners são removidos no cleanup (`off` / `removeAllListeners`) |
+| **Unit tests**                                                  | [`test/AuctionFactory.test.js`](test/AuctionFactory.test.js): 26 testes com Mocha/Chai, `loadFixture`, `time.increase`, `changeEtherBalance(s)`                                                                                                                                                                                                                                                                                                                                                             |
 | **Deploy na Sepolia**                                           | [`hardhat.config.js`](hardhat.config.js) (rede `sepolia` com `vars`) e [`scripts/deploy.js`](scripts/deploy.js)                                                                                                                                                                                                                                                                                                                                                                                           |
 | **Acesso HTTP à DApp**                                         | build estático do Vite (`frontend/dist`), hospedável no GitHub Pages ou com `npx serve`                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **Código no GitHub**                                           | este repositório                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -91,8 +93,9 @@ hardhat.config.js          redes hardhat, localhost e sepolia
 
 **Auction**
 
-- `bid()` (payable): leilão ativo, `msg.value >= minBid`, `msg.value > highestBid`, vendedor não pode dar lance. O lance anterior vai para `pendingReturns`.
-- `withdraw()`: devolve `pendingReturns[msg.sender]`, zerando o saldo **antes** da transferência (checks-effects-interactions).
+- `bid()` (payable): leilão ativo, `msg.value >= minBid`, `msg.value > highestBid`, vendedor não pode dar lance. O estado é atualizado **antes** de qualquer transferência e, em seguida, o lance anterior é **devolvido automaticamente** ao licitante superado (evento `BidRefunded`).
+- Devolução com plano B: a transferência recebe no máximo `REFUND_GAS` (50.000) de gás e é feita sem copiar o retorno. Se falhar, o valor vai para `pendingReturns` (evento `RefundPending`) e o novo lance é aceito normalmente. Assim, um licitante que recusa ETH ou consome todo o gás **não consegue travar o leilão**. O `bid()` também exige gás suficiente para a tentativa, para que ninguém force a falha enviando pouco gás.
+- `withdraw()`: devolve `pendingReturns[msg.sender]` (só usado quando a devolução automática falhou), zerando o saldo **antes** da transferência (checks-effects-interactions).
 - `end()`: só vendedor ou factory; só após `endTime`, ou antes disso se não houver lances (o vendedor pode cancelar um leilão sem lances). Transfere `highestBid` ao vendedor.
 - `getInfo()` e `isActive()`: leitura para a factory e o frontend.
 
@@ -139,7 +142,7 @@ Na MetaMask:
 1. Adicione a rede **Hardhat Local**: RPC `http://127.0.0.1:8545`, chainId `31337`, moeda `ETH` (o botão "Trocar para Hardhat Local" da DApp faz isso automaticamente).
 2. Importe uma das contas impressas pelo `npx hardhat node` (chaves privadas públicas de teste, **nunca** use-as na rede principal). Contas úteis após o seed:
    - conta #1 `0x7099...79C8`: vendedora dos leilões 1 e 2 (pode encerrar após o prazo);
-   - conta #3 `0x90F7...b906` e conta #5 `0x9965...A4dc`: têm lances superados (botão "Retirar lance").
+   - conta #3 `0x90F7...b906` e conta #5 `0x9965...A4dc`: tiveram lances superados, que foram devolvidos automaticamente (veja os eventos `BidRefunded`).
 3. Para usar sua própria conta da MetaMask na rede local, envie ETH de teste para ela (a conta precisa de saldo até para pagar o gás):
    ```bash
    npx hardhat fund --to 0xSEU_ENDERECO --network localhost          # 100 ETH
@@ -181,7 +184,7 @@ O script imprime a rede, a conta, o saldo e o endereço da factory:
 ```
 Rede: sepolia (chainId 11155111)
 Conta de deploy: 0x8F6e...b6db
-AuctionFactory implantada em: 0x03aE...9b79
+AuctionFactory implantada em: 0x59D3...1F24
 Endereço e ABIs salvos em .../frontend/src/contracts
 ```
 
@@ -257,7 +260,9 @@ Cobertura dos testes (`test/AuctionFactory.test.js`):
 - `require` do `createAuction` (nome vazio, `minBid` zero, duração inválida);
 - lance válido, evento `NewBid` e atualização de `highestBid`;
 - lances abaixo do mínimo / do maior lance, lance do vendedor e lance após o prazo revertendo;
-- lance superado em `pendingReturns` e `withdraw` devolvendo o valor (`changeEtherBalance`);
+- lance superado devolvido automaticamente com evento `BidRefunded` (`changeEtherBalances`);
+- licitante (contrato) que recusa ETH ou consome todo o gás: valor vai para `pendingReturns` com `RefundPending`, o leilão não trava e `withdraw` devolve depois;
+- lance com gás insuficiente para a devolução revertendo (não é possível forçar o plano B);
 - `end()` antes do prazo revertendo, permissão de `end()`, encerramento sem lances e, após `time.increase`, transferência ao vendedor com evento `AuctionEnded`;
 - `getAuctionInfo` / `getAllAuctionsInfo` retornando os dados dos filhos;
 - `endExpiredAuctions` encerrando apenas os vencidos;

@@ -31,10 +31,19 @@ contract Auction is ReentrancyGuard {
     uint256 public highestBid;
     bool public ended;
 
-    /// @notice Lances superados que ainda podem ser retirados por seus donos.
+    /// @notice Gás repassado na devolução automática de um lance superado.
+    /// @dev Suficiente para carteiras comuns e smart accounts (ex.: EIP-7702),
+    ///      mas limitado para que um destinatário malicioso não consuma o gás do novo lance.
+    uint256 public constant REFUND_GAS = 50_000;
+
+    /// @notice Lances superados cuja devolução automática falhou e que podem ser retirados.
     mapping(address => uint256) public pendingReturns;
 
     event NewBid(address indexed bidder, uint256 amount);
+    /// @notice Lance superado devolvido automaticamente ao licitante.
+    event BidRefunded(address indexed bidder, uint256 amount);
+    /// @notice Devolução automática falhou: o valor ficou disponível em pendingReturns.
+    event RefundPending(address indexed bidder, uint256 amount);
     event Withdrawal(address indexed bidder, uint256 amount);
     event AuctionEnded(address indexed winner, uint256 amount);
 
@@ -91,22 +100,53 @@ contract Auction is ReentrancyGuard {
     }
 
     /// @notice Dá um lance enviando ETH junto com a transação.
+    /// @dev O lance superado é devolvido automaticamente ao licitante anterior.
+    ///      Se a devolução falhar (ex.: contrato que recusa ETH), o valor vai para
+    ///      pendingReturns e pode ser retirado com withdraw(). Assim um licitante
+    ///      malicioso nunca consegue travar o leilão.
     function bid() external payable onlyActive notSeller nonReentrant {
         require(msg.value >= minBid, "Lance abaixo do minimo");
         require(msg.value > highestBid, "Lance deve superar o maior lance");
 
-        // O lance anterior fica disponível para retirada pelo antigo líder
-        if (highestBidder != address(0)) {
-            pendingReturns[highestBidder] += highestBid;
-        }
+        address previousBidder = highestBidder;
+        uint256 previousBid = highestBid;
 
+        // Effects: atualiza o estado ANTES de qualquer transferência
         highestBidder = msg.sender;
         highestBid = msg.value;
-
         emit NewBid(msg.sender, msg.value);
+
+        // Interactions: devolve o lance superado
+        if (previousBidder != address(0)) {
+            _refund(previousBidder, previousBid);
+        }
     }
 
-    /// @notice Retira os lances superados (padrão checks-effects-interactions).
+    /// @dev Tenta devolver `amount` a `bidder`; em caso de falha, credita em pendingReturns.
+    function _refund(address bidder, uint256 amount) private {
+        // Garante gás suficiente para a tentativa (regra dos 63/64). Sem isso, quem
+        // enviasse o lance com pouco gás faria a devolução falhar de propósito.
+        require(
+            gasleft() > REFUND_GAS + REFUND_GAS / 63 + 40_000,
+            "Gas insuficiente para devolver o lance anterior"
+        );
+
+        bool ok;
+        // Chamada em assembly sem copiar o retorno: evita que o destinatário
+        // gaste o gás do chamador devolvendo dados enormes ("returndata bomb")
+        assembly {
+            ok := call(REFUND_GAS, bidder, amount, 0, 0, 0, 0)
+        }
+
+        if (ok) {
+            emit BidRefunded(bidder, amount);
+        } else {
+            pendingReturns[bidder] += amount;
+            emit RefundPending(bidder, amount);
+        }
+    }
+
+    /// @notice Retira lances cuja devolução automática falhou (padrão checks-effects-interactions).
     function withdraw() external nonReentrant {
         uint256 amount = pendingReturns[msg.sender];
         require(amount > 0, "Nada a retirar");

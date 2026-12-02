@@ -337,6 +337,37 @@ export default function App() {
         pushToast(text, "success");
       };
 
+      // Lance superado devolvido automaticamente na mesma transação do novo lance
+      const onRefunded = (bidder, amount, payload) => {
+        if (!isNewEvent(payload)) return;
+        const mine = sameAddress(bidder, accountRef.current);
+        pushActivity({
+          type: "withdraw",
+          text: `Lance de ${formatEth(amount)} ETH devolvido automaticamente a ${shortAddress(bidder)} ("${nameOf(address)}")`,
+          txHash: payload?.log?.transactionHash,
+        });
+        if (mine) {
+          pushToast(
+            `Seu lance de ${formatEth(amount)} ETH em "${nameOf(address)}" foi superado e devolvido automaticamente.`,
+            "success"
+          );
+        }
+      };
+
+      // Devolução automática falhou: valor ficou disponível para "Retirar lance"
+      const onRefundPending = (bidder, amount, payload) => {
+        if (!isNewEvent(payload)) return;
+        refreshPending(address);
+        pushActivity({
+          type: "withdraw",
+          text: `Devolução automática de ${formatEth(amount)} ETH para ${shortAddress(bidder)} falhou: valor disponível para retirada`,
+          txHash: payload?.log?.transactionHash,
+        });
+        if (sameAddress(bidder, accountRef.current)) {
+          pushToast(`Seu lance de ${formatEth(amount)} ETH não pôde ser devolvido automaticamente. Use "Retirar lance".`, "info");
+        }
+      };
+
       const onWithdrawal = (bidder, amount, payload) => {
         if (!isNewEvent(payload)) return;
         refreshPending(address);
@@ -348,6 +379,8 @@ export default function App() {
       auction.on("NewBid", onNewBid);
       auction.on("AuctionEnded", onEnded);
       auction.on("Withdrawal", onWithdrawal);
+      auction.on("BidRefunded", onRefunded);
+      auction.on("RefundPending", onRefundPending);
       return auction;
     });
 
