@@ -335,9 +335,16 @@ export default function App() {
           return false;
         }
         const signer = await provider.getSigner();
+        pushToast("Confirme a transação na janela da MetaMask...", "info");
         const tx = await buildTx(signer);
-        pushToast("Transação enviada, aguardando confirmação...", "info");
+        pushToast(
+          chainId === DEPLOY_CHAIN_ID && chainId !== 31337
+            ? `Transação ${shortAddress(tx.hash)} enviada. Aguardando o próximo bloco (na Sepolia leva de 15 a 30 s)...`
+            : "Transação enviada, aguardando confirmação...",
+          "info"
+        );
         await tx.wait();
+        pushToast("Transação confirmada na blockchain.", "success");
         afterConfirm?.();
         return true;
       } catch (err) {

@@ -4,8 +4,8 @@ Projeto final da disciplina **INF17402: Blockchains e Smart Contracts** (UFES, P
 
 DApp de leilões em que qualquer pessoa cria um leilão de um item, outras pessoas dão lances em ETH e, ao fim do prazo, o valor vencedor é transferido automaticamente ao vendedor. Tudo roda em smart contracts na rede de teste **Sepolia**.
 
-- **Contrato AuctionFactory (Sepolia):** `0xc6743783749835B0Bc97a7a252f118Da7B6c09e3`
-- **Etherscan:** https://sepolia.etherscan.io/address/0xc6743783749835B0Bc97a7a252f118Da7B6c09e3
+- **Contrato AuctionFactory (Sepolia):** `0x03aE756F983B5015D5E8Db7ac707983243A59b79`
+- **Etherscan:** https://sepolia.etherscan.io/address/0x03aE756F983B5015D5E8Db7ac707983243A59b79
 - **DApp hospedada:** `https://PREENCHER`
 
 ## O problema
@@ -107,12 +107,16 @@ hardhat.config.js          redes hardhat, localhost e sepolia
 - Node.js 18+ (testado com Node 22/24; o Hardhat 2 pode avisar que a versão não é oficialmente suportada, o aviso pode ser ignorado)
 - Extensão MetaMask no navegador
 
+> **Windows (PowerShell):** os comandos abaixo foram escritos para funcionar no PowerShell (um comando por linha, sem `&&`). Se aparecer o erro "running scripts is disabled on this system" ao rodar `npm`/`npx`, execute uma vez `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` e reabra o terminal.
+
 ## Rodando localmente
 
 ```bash
 # 1. Dependências
 npm install
-cd frontend && npm install && cd ..
+cd frontend
+npm install
+cd ..
 
 # 2. Compilar e testar
 npx hardhat compile
@@ -136,26 +140,79 @@ Na MetaMask:
 2. Importe uma das contas impressas pelo `npx hardhat node` (chaves privadas públicas de teste, **nunca** use-as na rede principal). Contas úteis após o seed:
    - conta #1 `0x7099...79C8`: vendedora dos leilões 1 e 2 (pode encerrar após o prazo);
    - conta #3 `0x90F7...b906` e conta #5 `0x9965...A4dc`: têm lances superados (botão "Retirar lance").
-3. Sempre que reiniciar o `npx hardhat node`, refaça o deploy e o seed e, na MetaMask, use *Configurações > Avançado > Limpar dados da aba de atividade* para zerar o nonce da conta.
+3. Para usar sua própria conta da MetaMask na rede local, envie ETH de teste para ela (a conta precisa de saldo até para pagar o gás):
+   ```bash
+   npx hardhat fund --to 0xSEU_ENDERECO --network localhost          # 100 ETH
+   npx hardhat fund --to 0xSEU_ENDERECO --amount 500 --network localhost
+   ```
+4. Sempre que reiniciar o `npx hardhat node`, refaça o deploy, o seed e o `fund` e, na MetaMask, use *Configurações > Avançado > Limpar dados da aba de atividade* para zerar o nonce da conta.
+
+> Se `npx hardhat node` falhar com `EADDRINUSE ... 8545`, já existe outro nó aberto: feche o outro terminal (ou `Ctrl+C` nele).
 
 O leilão "Bicicleta" do seed dura 3 minutos: depois disso o card aparece como "Vencido, sem encerrar" e o botão "Encerrar leilões vencidos" fica habilitado.
 
 ## Deploy na Sepolia
 
-As chaves **não ficam no código**: usamos as variáveis de configuração do Hardhat (gravadas fora do repositório).
+### O que é necessário
+
+- Uma chave de API da **Infura** (crie um projeto em https://developer.metamask.io/ e copie a *API Key*).
+- Uma conta de **teste** na MetaMask com SepoliaETH. SepoliaETH pode ser obtido em faucets como https://cloud.google.com/application/web3/faucet/ethereum/sepolia.
+
+### Passo a passo
+
+As chaves **não ficam no código**: usamos as variáveis de configuração do Hardhat, gravadas fora do repositório. Cada comando `vars set` pede o valor no terminal.
 
 ```bash
-npx hardhat vars set INFURA_API_KEY        # chave do projeto na Infura
-npx hardhat vars set SEPOLIA_PRIVATE_KEY   # chave privada de uma conta de TESTE com SepoliaETH
+# 1. Configurar as chaves (só na primeira vez)
+npx hardhat vars set INFURA_API_KEY
+npx hardhat vars set SEPOLIA_PRIVATE_KEY
 
+# 2. Conferir que os testes passam
+npx hardhat test
+
+# 3. Deploy na Sepolia
 npx hardhat run scripts/deploy.js --network sepolia
 ```
 
-O script imprime o endereço da factory e atualiza `frontend/src/contracts/contract-address.json` (com `chainId: 11155111`) e as ABIs. Faça commit desses arquivos, pois o frontend hospedado depende deles. Depois, preencha o endereço no topo deste README.
+Atenção à `SEPOLIA_PRIVATE_KEY`: é a **chave privada** (64 caracteres hexadecimais, com ou sem `0x`), obtida na MetaMask em *Detalhes da conta > Mostrar chave privada*. Não é o endereço da conta (`0x` + 40 caracteres). Se a chave for inválida, o Hardhat mostra um aviso e a rede `sepolia` fica sem conta.
 
-> SepoliaETH pode ser obtido em faucets como https://cloud.google.com/application/web3/faucet/ethereum/sepolia.
+O script imprime a rede, a conta, o saldo e o endereço da factory:
+
+```
+Rede: sepolia (chainId 11155111)
+Conta de deploy: 0x8F6e...b6db
+AuctionFactory implantada em: 0x03aE...9b79
+Endereço e ABIs salvos em .../frontend/src/contracts
+```
+
+e atualiza `frontend/src/contracts/contract-address.json` (com `chainId: 11155111`) e as ABIs. A partir daí o frontend passa a usar o contrato da Sepolia.
+
+```bash
+# 4. Conferir no Etherscan
+#    https://sepolia.etherscan.io/address/<ENDERECO_DA_FACTORY>
+
+# 5. Testar a DApp com a MetaMask na rede Sepolia
+cd frontend
+npm run dev
+cd ..
+
+# 6. Preencher o endereço no topo deste README e enviar para o GitHub
+git add README.md frontend/src/contracts/contract-address.json frontend/src/contracts/AuctionFactory.json frontend/src/contracts/Auction.json
+git commit -m "Deploy da AuctionFactory na Sepolia"
+git push
+
+# 7. Gerar e publicar o build (veja a seção seguinte)
+```
+
+Observações:
+
+- Na Sepolia cada transação leva em média de 15 a 30 segundos para ser confirmada (um bloco a cada ~12 s). A DApp mostra "Confirme a transação na janela da MetaMask..." enquanto espera a assinatura e "Aguardando o próximo bloco..." depois de enviada.
+- Rodar `deploy.js --network localhost` **sobrescreve** o `contract-address.json` com o endereço local. Antes de fazer commit ou gerar o build para entrega, confira que o arquivo está com `"chainId": 11155111` (ou rode o deploy na Sepolia de novo).
+- Cada deploy cria uma factory **nova e vazia**: os leilões criados na factory anterior continuam existindo na blockchain, mas a DApp passa a mostrar apenas os da nova.
 
 ## Build e hospedagem do frontend
+
+O `npm run dev` serve apenas para desenvolvimento (só no seu computador, enquanto o terminal estiver aberto). Para a entrega, gere o **build**: arquivos estáticos (HTML, JS e CSS) em `frontend/dist`, que podem ser servidos por qualquer servidor web. O build é uma "foto" do código e do `contract-address.json` no momento em que foi gerado: depois de qualquer mudança ou novo deploy, gere e publique de novo.
 
 ```bash
 cd frontend
@@ -167,6 +224,8 @@ npm run build      # gera frontend/dist (base './', funciona em subpastas)
 ```bash
 npx serve frontend/dist -l 3000     # http://<ip-da-maquina>:3000
 ```
+
+Mantenha o terminal aberto enquanto a DApp precisar estar acessível.
 
 **Opção B: GitHub Pages**
 
