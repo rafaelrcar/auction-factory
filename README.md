@@ -4,8 +4,8 @@ Projeto final da disciplina **INF17402: Blockchains e Smart Contracts** (UFES, P
 
 DApp de leilões em que qualquer pessoa cria um leilão de um item, outras pessoas dão lances em ETH e, ao fim do prazo, o valor vencedor é transferido automaticamente ao vendedor. Tudo roda em smart contracts na rede de teste **Sepolia**.
 
-- **Contrato AuctionFactory (Sepolia):** `0x_PREENCHER_APOS_DEPLOY`
-- **Etherscan:** https://sepolia.etherscan.io/address/0x_PREENCHER_APOS_DEPLOY
+- **Contrato AuctionFactory (Sepolia):** `0xc6743783749835B0Bc97a7a252f118Da7B6c09e3`
+- **Etherscan:** https://sepolia.etherscan.io/address/0xc6743783749835B0Bc97a7a252f118Da7B6c09e3
 - **DApp hospedada:** `https://PREENCHER`
 
 ## O problema
