@@ -434,7 +434,14 @@ export default function App() {
 
   const handleEndExpired = async () => {
     setEndingExpired(true);
-    await sendTx((signer) => getFactory(signer).endExpiredAuctions(), loadAuctions);
+    await sendTx(async (signer) => {
+      const factory = getFactory(signer);
+      // Margem de gás: entre a estimativa e a inclusão no bloco, mais leilões podem
+      // vencer (o bloco seguinte tem timestamp maior), e cada encerramento com lance
+      // ainda transfere ETH ao vendedor. Gás não usado não é cobrado.
+      const estimate = await factory.endExpiredAuctions.estimateGas();
+      return factory.endExpiredAuctions({ gasLimit: estimate * 2n + 100000n });
+    }, loadAuctions);
     setEndingExpired(false);
   };
 

@@ -168,6 +168,11 @@ export function parseError(err) {
     }
   }
 
+  // A transação entrou no bloco mas foi revertida, sem motivo informado
+  if (candidates.some((m) => /transaction execution reverted/i.test(m))) {
+    return "A transação foi revertida na blockchain (pode ter faltado gás ou o estado do leilão mudou). Atualize e tente novamente.";
+  }
+
   // Mensagem genérica do ethers quando não entende a resposta da carteira
   const useful = candidates.find(
     (m) => !/could not coalesce|Internal JSON-RPC error/i.test(m)

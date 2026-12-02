@@ -212,6 +212,14 @@ Observações:
 
 ## Build e hospedagem do frontend
 
+**Atalhos (rodar na raiz do projeto):**
+
+```bash
+npm run frontend:dev       # servidor de desenvolvimento
+npm run frontend:build     # gera frontend/dist
+npm run frontend:publish   # gera o build e publica no GitHub Pages
+```
+
 O `npm run dev` serve apenas para desenvolvimento (só no seu computador, enquanto o terminal estiver aberto). Para a entrega, gere o **build**: arquivos estáticos (HTML, JS e CSS) em `frontend/dist`, que podem ser servidos por qualquer servidor web. O build é uma "foto" do código e do `contract-address.json` no momento em que foi gerado: depois de qualquer mudança ou novo deploy, gere e publique de novo.
 
 ```bash
