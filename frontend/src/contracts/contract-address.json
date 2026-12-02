@@ -1,4 +1,5 @@
 {
   "AuctionFactory": "0x03aE756F983B5015D5E8Db7ac707983243A59b79",
-  "chainId": 11155111
+  "chainId": 11155111,
+  "deployBlock": 12258135
 }

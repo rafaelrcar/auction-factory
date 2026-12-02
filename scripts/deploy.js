@@ -31,17 +31,21 @@ async function main() {
   await factory.waitForDeployment();
   const address = await factory.getAddress();
 
-  console.log(`AuctionFactory implantada em: ${address}`);
+  // Bloco do deploy: o frontend busca eventos antigos a partir dele (ex.: "Meus lances")
+  const receipt = await factory.deploymentTransaction().wait();
+  const deployBlock = receipt.blockNumber;
 
-  saveFrontendFiles(address, Number(network.chainId));
+  console.log(`AuctionFactory implantada em: ${address} (bloco ${deployBlock})`);
+
+  saveFrontendFiles(address, Number(network.chainId), deployBlock);
 }
 
-function saveFrontendFiles(factoryAddress, chainId) {
+function saveFrontendFiles(factoryAddress, chainId, deployBlock) {
   fs.mkdirSync(FRONTEND_CONTRACTS_DIR, { recursive: true });
 
   fs.writeFileSync(
     path.join(FRONTEND_CONTRACTS_DIR, "contract-address.json"),
-    JSON.stringify({ AuctionFactory: factoryAddress, chainId }, null, 2) + "\n"
+    JSON.stringify({ AuctionFactory: factoryAddress, chainId, deployBlock }, null, 2) + "\n"
   );
 
   for (const name of ["AuctionFactory", "Auction"]) {

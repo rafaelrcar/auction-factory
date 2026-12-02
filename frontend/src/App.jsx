@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { parseEther } from "ethers";
+import { Interface, parseEther, zeroPadValue } from "ethers";
 import Header from "./components/Header.jsx";
 import CreateAuctionForm from "./components/CreateAuctionForm.jsx";
 import AuctionCard from "./components/AuctionCard.jsx";
 import ActivityPanel from "./components/ActivityPanel.jsx";
 import Toasts from "./components/Toasts.jsx";
 import {
+  AUCTION_ABI,
+  DEPLOY_BLOCK,
   DEPLOY_CHAIN_ID,
   FACTORY_ADDRESS,
   createProvider,
@@ -27,6 +29,15 @@ const FILTERS = {
   ended: "Encerrados",
 };
 
+const TABS = {
+  all: "Todos os leilões",
+  bids: "Meus lances",
+  mine: "Meus leilões",
+};
+
+// Tópico do evento NewBid, usado para buscar o histórico de lances da conta
+const NEW_BID_TOPIC = new Interface(AUCTION_ABI).getEvent("NewBid").topicHash;
+
 export default function App() {
   const hasWallet = typeof window !== "undefined" && !!window.ethereum;
   const [provider] = useState(() => (hasWallet ? createProvider() : null));
@@ -42,6 +53,8 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [endingExpired, setEndingExpired] = useState(false);
   const [filter, setFilter] = useState("all");
+  const [tab, setTab] = useState("all");
+  const [myBids, setMyBids] = useState(() => new Set()); // leilões em que a conta deu lance
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
 
   // Refs para que os handlers de eventos sempre vejam o estado mais recente
@@ -210,6 +223,36 @@ export default function App() {
       .forEach((addr) => refreshPending(addr));
   }, [account, auctionKey, refreshPending]);
 
+  // "Meus lances": o contrato não guarda a lista de licitantes, então buscamos
+  // na blockchain os eventos NewBid passados filtrando pelo bidder (parâmetro indexed)
+  useEffect(() => {
+    setMyBids(new Set());
+  }, [account]);
+
+  useEffect(() => {
+    if (!ready || !account || !auctionKey) return;
+    let cancelled = false;
+    provider
+      .getLogs({
+        address: auctionKey.split(","),
+        topics: [NEW_BID_TOPIC, zeroPadValue(account, 32)],
+        fromBlock: DEPLOY_BLOCK,
+        toBlock: "latest",
+      })
+      .then((logs) => {
+        if (cancelled) return;
+        setMyBids((prev) => {
+          const next = new Set(prev);
+          logs.forEach((log) => next.add(log.address.toLowerCase()));
+          return next;
+        });
+      })
+      .catch((err) => console.warn("Não foi possível buscar o histórico de lances:", err));
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, provider, account, auctionKey]);
+
   const nameOf = (address) =>
     auctionsRef.current.find((a) => sameAddress(a.address, address))?.itemName ??
     shortAddress(address);
@@ -269,6 +312,10 @@ export default function App() {
         if (!isNewEvent(payload)) return;
         refreshAuction(address);
         pulse(address);
+        // Lance da própria conta: passa a aparecer em "Meus lances" na hora
+        if (sameAddress(bidder, accountRef.current)) {
+          setMyBids((prev) => new Set(prev).add(address.toLowerCase()));
+        }
         const text = `Novo lance de ${formatEth(amount)} ETH no leilão "${nameOf(address)}"`;
         pushActivity({
           type: "bid",
@@ -396,9 +443,36 @@ export default function App() {
   // ------------------------------------------------------------------
   const statusOf = (a) => (a.ended ? "ended" : now >= a.endTime ? "expired" : "active");
   const expiredCount = auctions.filter((a) => statusOf(a) === "expired").length;
+  const pendingOf = (a) => pending[a.address.toLowerCase()] ?? 0n;
+
+  // A conta deu lance: evento NewBid encontrado, é a líder ou tem lance superado a retirar
+  const hasBidOn = (a) =>
+    myBids.has(a.address.toLowerCase()) ||
+    sameAddress(a.highestBidder, account) ||
+    pendingOf(a) > 0n;
+
+  const inTab = {
+    all: () => true,
+    // Leilões ativos com lance da conta, e também os que ainda têm valor a retirar
+    bids: (a) => !!account && hasBidOn(a) && (statusOf(a) === "active" || pendingOf(a) > 0n),
+    mine: (a) => !!account && sameAddress(a.seller, account),
+  };
+  const tabCount = (key) => auctions.filter(inTab[key]).length;
+
   const visible = [...auctions]
     .reverse()
+    .filter(inTab[tab])
     .filter((a) => filter === "all" || statusOf(a) === filter);
+
+  const emptyMessage = () => {
+    if (tab !== "all" && !account) return "Conecte a MetaMask para ver seus leilões e lances.";
+    if (tab === "bids" && filter === "all")
+      return "Você não tem lances em leilões ativos. Dê um lance em \"Todos os leilões\".";
+    if (tab === "mine" && filter === "all")
+      return "Você ainda não criou leilões. Use o formulário ao lado.";
+    if (auctions.length === 0) return "Nenhum leilão criado ainda. Crie o primeiro ao lado!";
+    return "Nenhum leilão neste filtro.";
+  };
 
   return (
     <div className="app">
@@ -430,8 +504,24 @@ export default function App() {
 
         <div className="layout">
           <section className="main-col">
+            <nav className="tabs" role="tablist">
+              {Object.entries(TABS).map(([key, label]) => (
+                <button
+                  key={key}
+                  role="tab"
+                  aria-selected={tab === key}
+                  className={`tab ${tab === key ? "tab-active" : ""}`}
+                  onClick={() => setTab(key)}
+                >
+                  {label}
+                  {ready && (key === "all" || account) && (
+                    <span className="tab-count">{tabCount(key)}</span>
+                  )}
+                </button>
+              ))}
+            </nav>
+
             <div className="toolbar">
-              <h2>Leilões</h2>
               <div className="filters">
                 {Object.entries(FILTERS).map(([key, label]) => (
                   <button
@@ -461,11 +551,7 @@ export default function App() {
             </div>
 
             {ready && !loading && visible.length === 0 && (
-              <div className="empty">
-                {auctions.length === 0
-                  ? "Nenhum leilão criado ainda. Crie o primeiro ao lado!"
-                  : "Nenhum leilão neste filtro."}
-              </div>
+              <div className="empty">{emptyMessage()}</div>
             )}
 
             <div className="grid">

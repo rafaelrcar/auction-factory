@@ -6,6 +6,8 @@ import AuctionArtifact from "../contracts/Auction.json";
 
 export const FACTORY_ADDRESS = contractAddress.AuctionFactory;
 export const DEPLOY_CHAIN_ID = contractAddress.chainId ?? 11155111;
+// Bloco em que a factory foi implantada: ponto de partida para buscar eventos antigos
+export const DEPLOY_BLOCK = contractAddress.deployBlock ?? 0;
 export const FACTORY_ABI = FactoryArtifact.abi;
 export const AUCTION_ABI = AuctionArtifact.abi;
 
