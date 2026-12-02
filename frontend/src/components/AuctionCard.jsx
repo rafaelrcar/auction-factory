@@ -1,6 +1,15 @@
 import { useEffect, useState } from "react";
 import { ZeroAddress } from "ethers";
-import { formatCountdown, formatEth, sameAddress, shortAddress } from "../lib/ethereum.js";
+import {
+  DEPLOY_CHAIN_ID,
+  explorerUrl,
+  formatCountdown,
+  formatEth,
+  sameAddress,
+  shortAddress,
+} from "../lib/ethereum.js";
+import Avatar, { addressGradient } from "./Avatar.jsx";
+import { IconClock, IconExternal, IconFlag, IconInfo, IconTrophy, IconUndo } from "./Icons.jsx";
 
 const STATUS_LABEL = {
   active: "Ativo",
@@ -26,6 +35,8 @@ export default function AuctionCard({ auction, status, now, account, pending, pu
   const isLeader = sameAddress(account, auction.highestBidder);
   const hasBids = auction.highestBidder !== ZeroAddress;
   const remaining = auction.endTime - now;
+  const urgent = status === "active" && remaining <= 60;
+  const contractLink = explorerUrl(DEPLOY_CHAIN_ID, "address", auction.address);
 
   // Sugestão de próximo lance: o mínimo ou um pouco acima do maior lance
   const suggested = hasBids ? (auction.highestBid * 110n) / 100n : auction.minBid;
@@ -46,115 +57,167 @@ export default function AuctionCard({ auction, status, now, account, pending, pu
 
   return (
     <article className={`card card-${status} ${flash ? "card-flash" : ""}`}>
-      <div className="card-head">
-        <h3>{auction.itemName}</h3>
-        <span className={`status status-${status}`}>{STATUS_LABEL[status]}</span>
+      {/* Capa gerada a partir do endereço do contrato do leilão */}
+      <div className="card-cover" style={{ background: addressGradient(auction.address, 140) }}>
+        <span className="cover-initial">{auction.itemName.trim().charAt(0).toUpperCase()}</span>
+        <span className={`status status-${status}`}>
+          <span className="status-dot" />
+          {STATUS_LABEL[status]}
+        </span>
+        {status === "active" && (
+          <span className={`countdown-chip ${urgent ? "countdown-urgent" : ""}`}>
+            <IconClock size={14} />
+            {formatCountdown(remaining)}
+          </span>
+        )}
       </div>
 
-      {auction.itemDescription && <p className="desc">{auction.itemDescription}</p>}
+      <div className="card-body">
+        <div>
+          <h3 className="card-title" title={auction.itemName}>
+            {auction.itemName}
+          </h3>
+          {auction.itemDescription && <p className="desc">{auction.itemDescription}</p>}
+        </div>
 
-      <dl className="facts">
-        <div>
-          <dt>Vendedor</dt>
-          <dd title={auction.seller}>
-            {shortAddress(auction.seller)}
-            {isSeller && <em> (você)</em>}
-          </dd>
+        <div className="price-row">
+          <div>
+            <span className="label">{status === "ended" && hasBids ? "Lance vencedor" : "Maior lance"}</span>
+            {hasBids ? (
+              <strong className="price">
+                {formatEth(auction.highestBid)} <small>ETH</small>
+              </strong>
+            ) : (
+              <strong className="price price-empty">Sem lances</strong>
+            )}
+          </div>
+          <div className="price-min">
+            <span className="label">Lance mínimo</span>
+            <span>{formatEth(auction.minBid)} ETH</span>
+          </div>
         </div>
-        <div>
-          <dt>Lance mínimo</dt>
-          <dd>{formatEth(auction.minBid)} ETH</dd>
-        </div>
-        <div>
-          <dt>Maior lance</dt>
-          <dd className="highlight">{hasBids ? `${formatEth(auction.highestBid)} ETH` : "Sem lances"}</dd>
-        </div>
-        <div>
-          <dt>Maior licitante</dt>
-          <dd title={auction.highestBidder}>
-            {hasBids ? shortAddress(auction.highestBidder) : "-"}
-            {isLeader && <em> (você)</em>}
-          </dd>
-        </div>
-        <div className="full">
-          <dt>{status === "active" ? "Termina em" : "Terminou em"}</dt>
-          <dd>
-            {status === "active" ? <strong className="countdown">{formatCountdown(remaining)}</strong> : null}{" "}
-            <span className="muted">{new Date(auction.endTime * 1000).toLocaleString("pt-BR")}</span>
-          </dd>
-        </div>
-      </dl>
 
-      <div className="actions">
-        {status === "active" && !isSeller && (
-          <form className="bid-form" onSubmit={submitBid}>
-            <input
-              type="number"
-              min="0"
-              step="any"
-              placeholder={`${formatEth(suggested)} ETH`}
-              value={bidValue}
-              onChange={(e) => setBidValue(e.target.value)}
-              aria-label="Valor do lance em ETH"
-            />
-            <button className="btn btn-primary" type="submit" disabled={busy !== null}>
-              {busy === "bid" ? "Enviando..." : "Dar lance"}
+        <dl className="people">
+          <div>
+            <dt>Vendedor</dt>
+            <dd title={auction.seller}>
+              <Avatar address={auction.seller} size={18} />
+              <span className="mono">{shortAddress(auction.seller)}</span>
+              {isSeller && <span className="you">você</span>}
+            </dd>
+          </div>
+          <div>
+            <dt>{status === "ended" ? "Vencedor" : "Liderando"}</dt>
+            <dd title={hasBids ? auction.highestBidder : undefined}>
+              {hasBids ? (
+                <>
+                  <Avatar address={auction.highestBidder} size={18} />
+                  <span className="mono">{shortAddress(auction.highestBidder)}</span>
+                  {isLeader && <span className="you">você</span>}
+                </>
+              ) : (
+                <span className="muted">{status === "ended" ? "Sem vencedor" : "Ninguém ainda"}</span>
+              )}
+            </dd>
+          </div>
+        </dl>
+
+        <p className="end-date">
+          {status === "active" ? "Termina em " : "Terminou em "}
+          {new Date(auction.endTime * 1000).toLocaleString("pt-BR", {
+            dateStyle: "short",
+            timeStyle: "short",
+          })}
+        </p>
+
+        <div className="actions">
+          {status === "active" && !isSeller && (
+            <form className="bid-form" onSubmit={submitBid}>
+              <div className="input-affix">
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder={formatEth(suggested)}
+                  value={bidValue}
+                  onChange={(e) => setBidValue(e.target.value)}
+                  aria-label="Valor do lance em ETH"
+                />
+                <span>ETH</span>
+              </div>
+              <button className="btn btn-primary" type="submit" disabled={busy !== null}>
+                {busy === "bid" ? "Enviando..." : "Dar lance"}
+              </button>
+            </form>
+          )}
+
+          {pending > 0n && (
+            <button
+              className="btn btn-secondary btn-block"
+              onClick={() => run("withdraw", () => onWithdraw(auction.address))}
+              disabled={busy !== null}
+            >
+              <IconUndo size={16} />
+              {busy === "withdraw" ? "Retirando..." : `Retirar lance (${formatEth(pending)} ETH)`}
             </button>
-          </form>
-        )}
+          )}
 
-        {pending > 0n && (
-          <button
-            className="btn btn-secondary"
-            onClick={() => run("withdraw", () => onWithdraw(auction.address))}
-            disabled={busy !== null}
-          >
-            {busy === "withdraw" ? "Retirando..." : `Retirar lance (${formatEth(pending)} ETH)`}
-          </button>
-        )}
+          {/* O contrato permite ao vendedor encerrar após o prazo, ou antes dele se não houver lances */}
+          {isSeller && (status === "expired" || (status === "active" && !hasBids)) && (
+            <button
+              className="btn btn-warning btn-block"
+              onClick={() => run("end", () => onEnd(auction.address))}
+              disabled={busy !== null}
+              title={status === "active" ? "Sem lances: o vendedor pode encerrar antes do prazo" : undefined}
+            >
+              <IconFlag size={16} />
+              {busy === "end" ? "Encerrando..." : status === "active" ? "Encerrar agora (sem lances)" : "Encerrar e receber"}
+            </button>
+          )}
 
-        {/* O contrato permite ao vendedor encerrar após o prazo, ou antes dele se não houver lances */}
-        {isSeller && (status === "expired" || (status === "active" && !hasBids)) && (
-          <button
-            className="btn btn-warning"
-            onClick={() => run("end", () => onEnd(auction.address))}
-            disabled={busy !== null}
-            title={status === "active" ? "Sem lances: o vendedor pode encerrar antes do prazo" : undefined}
-          >
-            {busy === "end" ? "Encerrando..." : status === "active" ? "Encerrar agora (sem lances)" : "Encerrar"}
-          </button>
-        )}
+          {/* Explica por que uma ação não está disponível */}
+          {status === "active" && isSeller && (
+            <p className="hint">
+              <IconInfo size={15} />
+              {hasBids
+                ? "Você é o vendedor: não pode dar lances e só pode encerrar após o prazo."
+                : "Você é o vendedor: não pode dar lances no próprio leilão."}
+            </p>
+          )}
+          {status === "expired" && !isSeller && (
+            <p className="hint">
+              <IconInfo size={15} />
+              Prazo encerrado. O vendedor pode encerrar, ou qualquer pessoa pelo botão "Encerrar vencidos".
+            </p>
+          )}
+          {status === "active" && !account && (
+            <p className="hint">
+              <IconInfo size={15} />
+              Conecte a MetaMask para dar lances.
+            </p>
+          )}
 
-        {/* Explica por que uma ação não está disponível */}
-        {status === "active" && isSeller && (
-          <p className="hint">
-            {hasBids
-              ? "Você é o vendedor: não pode dar lances e só pode encerrar após o prazo."
-              : "Você é o vendedor: não pode dar lances no próprio leilão."}
-          </p>
-        )}
-        {status === "expired" && !isSeller && (
-          <p className="hint">
-            Prazo encerrado. Somente o vendedor pode encerrar este leilão, ou qualquer pessoa pelo
-            botão "Encerrar leilões vencidos".
-          </p>
-        )}
-        {status === "active" && !account && (
-          <p className="hint">Conecte a MetaMask para dar lances.</p>
-        )}
-
-        {status === "ended" && (
-          <p className="result">
-            {hasBids
-              ? `Vencedor: ${shortAddress(auction.highestBidder)} com ${formatEth(auction.highestBid)} ETH`
-              : "Encerrado sem lances"}
-          </p>
-        )}
+          {status === "ended" && (
+            <p className="result">
+              <IconTrophy size={16} />
+              {hasBids
+                ? `Arrematado por ${shortAddress(auction.highestBidder)}`
+                : "Encerrado sem lances"}
+            </p>
+          )}
+        </div>
       </div>
 
-      <p className="address" title={auction.address}>
-        Contrato: {shortAddress(auction.address)}
-      </p>
+      <footer className="card-footer">
+        <span className="mono" title={auction.address}>
+          Contrato {shortAddress(auction.address)}
+        </span>
+        {contractLink && (
+          <a href={contractLink} target="_blank" rel="noreferrer">
+            Etherscan <IconExternal size={13} />
+          </a>
+        )}
+      </footer>
     </article>
   );
 }

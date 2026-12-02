@@ -5,12 +5,14 @@ import CreateAuctionForm from "./components/CreateAuctionForm.jsx";
 import AuctionCard from "./components/AuctionCard.jsx";
 import ActivityPanel from "./components/ActivityPanel.jsx";
 import Toasts from "./components/Toasts.jsx";
+import { IconExternal, IconFlag, IconGavel, IconRefresh } from "./components/Icons.jsx";
 import {
   AUCTION_ABI,
   DEPLOY_BLOCK,
   DEPLOY_CHAIN_ID,
   FACTORY_ADDRESS,
   createProvider,
+  explorerUrl,
   formatEth,
   getAuction,
   getFactory,
@@ -524,6 +526,41 @@ export default function App() {
         onSwitch={handleSwitch}
       />
 
+      <section className="hero">
+        <div className="hero-inner">
+          <div className="hero-copy">
+            <span className="eyebrow">Smart contracts na rede {networkName(DEPLOY_CHAIN_ID)}</span>
+            <h2>Leilões transparentes, sem intermediários.</h2>
+            <p>
+              Cada leilão é um contrato próprio criado pela factory. Os lances ficam sob custódia do
+              contrato, quem é superado recebe o valor de volta automaticamente e o vendedor é pago no
+              encerramento.
+            </p>
+          </div>
+          <dl className="stats">
+            <div>
+              <dt>Ativos agora</dt>
+              <dd>{ready ? auctions.filter((a) => statusOf(a) === "active").length : "-"}</dd>
+            </div>
+            <div>
+              <dt>Leilões criados</dt>
+              <dd>{ready ? auctions.length : "-"}</dd>
+            </div>
+            <div>
+              <dt>Volume em lances</dt>
+              <dd>
+                {ready ? formatEth(auctions.reduce((sum, a) => sum + a.highestBid, 0n)) : "-"}
+                <small> ETH</small>
+              </dd>
+            </div>
+            <div>
+              <dt>Eventos recebidos</dt>
+              <dd>{activity.length}</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
       <main className="container">
         {!hasWallet && (
           <div className="notice notice-error">
@@ -574,24 +611,51 @@ export default function App() {
                 ))}
               </div>
               <div className="toolbar-actions">
-                <button className="btn btn-ghost" onClick={loadAuctions} disabled={!ready || loading}>
-                  {loading ? "Carregando..." : "Atualizar"}
+                <button
+                  className="btn btn-ghost btn-icon"
+                  onClick={loadAuctions}
+                  disabled={!ready || loading}
+                  title="Atualizar lista"
+                  aria-label="Atualizar lista"
+                >
+                  <IconRefresh size={16} className={loading ? "spin" : undefined} />
                 </button>
                 <button
-                  className="btn btn-warning"
+                  className="btn btn-outline"
                   onClick={handleEndExpired}
                   disabled={!ready || endingExpired || expiredCount === 0}
                   title="Chama endExpiredAuctions() da factory"
                 >
-                  {endingExpired
-                    ? "Encerrando..."
-                    : `Encerrar leilões vencidos${expiredCount ? ` (${expiredCount})` : ""}`}
+                  <IconFlag size={16} />
+                  {endingExpired ? "Encerrando..." : "Encerrar vencidos"}
+                  {expiredCount > 0 && !endingExpired && <span className="badge-count">{expiredCount}</span>}
                 </button>
               </div>
             </div>
 
             {ready && !loading && visible.length === 0 && (
-              <div className="empty">{emptyMessage()}</div>
+              <div className="empty">
+                <span className="empty-icon">
+                  <IconGavel size={26} />
+                </span>
+                <p>{emptyMessage()}</p>
+              </div>
+            )}
+
+            {/* Esqueleto de carregamento na primeira leitura */}
+            {loading && auctions.length === 0 && (
+              <div className="grid">
+                {[0, 1].map((i) => (
+                  <div key={i} className="card card-skeleton" aria-hidden="true">
+                    <div className="card-cover" />
+                    <div className="card-body">
+                      <span className="sk sk-title" />
+                      <span className="sk" />
+                      <span className="sk sk-short" />
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
 
             <div className="grid">
@@ -620,8 +684,25 @@ export default function App() {
       </main>
 
       <footer className="footer">
-        AuctionFactory: <code>{FACTORY_ADDRESS}</code> ({networkName(DEPLOY_CHAIN_ID)}) · INF17402
-        Blockchains e Smart Contracts, UFES
+        <div className="footer-inner">
+          <div className="brand brand-small">
+            <span className="logo">
+              <IconGavel size={16} />
+            </span>
+            <span>Leilões Descentralizados</span>
+          </div>
+          <div className="footer-contract">
+            <span>AuctionFactory ({networkName(DEPLOY_CHAIN_ID)})</span>
+            {explorerUrl(DEPLOY_CHAIN_ID, "address", FACTORY_ADDRESS) ? (
+              <a href={explorerUrl(DEPLOY_CHAIN_ID, "address", FACTORY_ADDRESS)} target="_blank" rel="noreferrer">
+                <code>{FACTORY_ADDRESS}</code> <IconExternal size={12} />
+              </a>
+            ) : (
+              <code>{FACTORY_ADDRESS}</code>
+            )}
+          </div>
+          <span className="footer-course">INF17402 Blockchains e Smart Contracts · UFES</span>
+        </div>
       </footer>
 
       <Toasts items={toasts} onDismiss={dismissToast} />

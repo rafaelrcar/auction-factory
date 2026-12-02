@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { IconPlus } from "./Icons.jsx";
 
 const EMPTY = { name: "", description: "", minBid: "0.01", minutes: "10" };
 
@@ -29,7 +30,10 @@ export default function CreateAuctionForm({ onCreate, disabled }) {
 
   return (
     <form className="panel form" onSubmit={submit}>
-      <h2>Criar leilão</h2>
+      <div>
+        <h2>Criar leilão</h2>
+        <p className="panel-sub">Um novo contrato é implantado pela factory para o seu item.</p>
+      </div>
 
       <label>
         Nome do item
@@ -49,18 +53,25 @@ export default function CreateAuctionForm({ onCreate, disabled }) {
 
       <div className="row">
         <label>
-          Lance mínimo (ETH)
-          <input type="number" min="0" step="any" value={form.minBid} onChange={update("minBid")} />
+          Lance mínimo
+          <div className="input-affix">
+            <input type="number" min="0" step="any" value={form.minBid} onChange={update("minBid")} />
+            <span>ETH</span>
+          </div>
         </label>
         <label>
-          Duração (minutos)
-          <input type="number" min="1" max="43200" step="1" value={form.minutes} onChange={update("minutes")} />
+          Duração
+          <div className="input-affix">
+            <input type="number" min="1" max="43200" step="1" value={form.minutes} onChange={update("minutes")} />
+            <span>min</span>
+          </div>
         </label>
       </div>
 
       {error && <p className="form-error">{error}</p>}
 
-      <button className="btn btn-primary btn-block" type="submit" disabled={disabled || sending}>
+      <button className="btn btn-primary btn-block btn-lg" type="submit" disabled={disabled || sending}>
+        <IconPlus size={17} />
         {sending ? "Criando..." : "Criar leilão"}
       </button>
     </form>

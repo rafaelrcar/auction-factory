@@ -36,6 +36,12 @@ export const NETWORKS = {
   },
 };
 
+/** Link do Etherscan para um endereço ou transação (apenas Sepolia). */
+export function explorerUrl(chainId, type, value) {
+  if (chainId !== SEPOLIA_CHAIN_ID || !value) return null;
+  return `https://sepolia.etherscan.io/${type}/${value}`;
+}
+
 export function networkName(chainId) {
   return NETWORKS[chainId]?.name ?? `Rede desconhecida (${chainId})`;
 }
