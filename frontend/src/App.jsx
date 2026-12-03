@@ -1,4 +1,21 @@
+// =====================================================================
+// App.jsx: o "cérebro" da DApp
+//
+// Este componente concentra toda a lógica que conversa com a blockchain:
+//   1. Carteira e rede ......... conecta a MetaMask e confere se a rede é a do deploy
+//   2. Leitura ................. lista os leilões chamando a factory (grátis)
+//   3. Histórico ............... lê eventos NewBid passados (volume, "Meus lances")
+//   4. Eventos ao vivo ......... escuta a factory e cada leilão e reage na tela
+//   5. Transações .............. criar, dar lance, retirar, encerrar (via sendTx)
+//   6. Renderização ............ abas, filtros, cards, formulário e atividade
+//
+// Os componentes em ./components só desenham a tela; quem decide o que
+// mostrar e o que enviar ao contrato é este arquivo.
+// =====================================================================
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+// Do ethers: Interface (lê a ABI), dataSlice/getAddress (decodificam endereços
+// dos logs) e parseEther (converte "0.05" ETH para wei, um inteiro BigInt)
 import { Interface, dataSlice, getAddress, parseEther } from "ethers";
 import Header from "./components/Header.jsx";
 import CreateAuctionForm from "./components/CreateAuctionForm.jsx";
@@ -7,24 +24,26 @@ import ActivityPanel from "./components/ActivityPanel.jsx";
 import Toasts from "./components/Toasts.jsx";
 import { IconExternal, IconFlag, IconGavel, IconRefresh } from "./components/Icons.jsx";
 import { LogoMark } from "./components/Logo.jsx";
+// Funções de apoio da camada blockchain (ver lib/ethereum.js)
 import {
-  AUCTION_ABI,
-  DEPLOY_BLOCK,
-  DEPLOY_CHAIN_ID,
-  FACTORY_ADDRESS,
-  createProvider,
-  explorerUrl,
-  formatEth,
-  getAuction,
-  getFactory,
+  AUCTION_ABI, // ABI do contrato Auction (gerada pelo deploy)
+  DEPLOY_BLOCK, // bloco em que a factory foi implantada
+  DEPLOY_CHAIN_ID, // rede do deploy (Sepolia = 11155111, local = 31337)
+  FACTORY_ADDRESS, // endereço da AuctionFactory (contract-address.json)
+  createProvider, // conexão de leitura via MetaMask
+  explorerUrl, // links para o Etherscan
+  formatEth, // wei -> texto em ETH ("0.05")
+  getAuction, // "controle remoto" de um leilão: new Contract(endereço, ABI, runner)
+  getFactory, // "controle remoto" da factory
   networkName,
-  parseError,
-  parseInfo,
-  sameAddress,
-  shortAddress,
-  switchNetwork,
+  parseError, // extrai a mensagem do require dos erros do ethers/MetaMask
+  parseInfo, // struct AuctionInfo -> objeto JS simples
+  sameAddress, // compara endereços ignorando maiúsculas/minúsculas
+  shortAddress, // 0x8F6e...b6db
+  switchNetwork, // pede à MetaMask para trocar de rede
 } from "./lib/ethereum.js";
 
+// Filtros por status do leilão (calculado em statusOf, mais abaixo)
 const FILTERS = {
   all: "Todos",
   active: "Ativos",
@@ -32,29 +51,35 @@ const FILTERS = {
   ended: "Encerrados",
 };
 
+// Abas do topo da lista
 const TABS = {
   all: "Todos os leilões",
   bids: "Meus lances",
   mine: "Meus leilões",
 };
 
-// Tópico do evento NewBid, usado para buscar o histórico de lances da conta
+// "Tópico" do evento NewBid: o hash da assinatura "NewBid(address,uint256)".
+// Na blockchain, todo log guarda esse hash em topics[0]; é ele que usamos
+// para pedir ao nó "me dê só os eventos NewBid".
 const NEW_BID_TOPIC = new Interface(AUCTION_ABI).getEvent("NewBid").topicHash;
 
 export default function App() {
+  // A MetaMask injeta window.ethereum na página. Sem ele, não há carteira.
   const hasWallet = typeof window !== "undefined" && !!window.ethereum;
+  // Provider criado UMA vez (useState com função só roda na primeira renderização)
   const [provider] = useState(() => (hasWallet ? createProvider() : null));
 
-  const [account, setAccount] = useState(null);
-  const [chainId, setChainId] = useState(null);
-  const [factoryOk, setFactoryOk] = useState(null); // null = verificando
-  const [auctions, setAuctions] = useState([]);
-  const [pending, setPending] = useState({}); // endereço do leilão -> bigint
-  const [activity, setActivity] = useState([]);
-  const [toasts, setToasts] = useState([]);
-  const [pulses, setPulses] = useState({}); // destaque visual de cards atualizados
+  // ---------------- Estado da tela ----------------
+  const [account, setAccount] = useState(null); // conta conectada na MetaMask
+  const [chainId, setChainId] = useState(null); // rede atual da MetaMask
+  const [factoryOk, setFactoryOk] = useState(null); // existe factory no endereço? (null = verificando)
+  const [auctions, setAuctions] = useState([]); // dados de todos os leilões (lidos da factory)
+  const [pending, setPending] = useState({}); // endereço do leilão -> valor a retirar (bigint)
+  const [activity, setActivity] = useState([]); // linhas do painel "Atividade recente"
+  const [toasts, setToasts] = useState([]); // notificações no canto da tela
+  const [pulses, setPulses] = useState({}); // contador por leilão: faz o card "piscar" ao atualizar
   const [loading, setLoading] = useState(false);
-  const [endingExpired, setEndingExpired] = useState(false);
+  const [endingExpired, setEndingExpired] = useState(false); // botão "Encerrar vencidos" ocupado
   const [filter, setFilter] = useState("all");
   const [tab, setTab] = useState("all");
   const [bidLog, setBidLog] = useState([]); // todos os lances (eventos NewBid) da factory atual
@@ -62,63 +87,75 @@ export default function App() {
   /** Junta lances novos ao histórico, sem duplicar o mesmo evento. */
   const mergeBids = useCallback((items) => {
     setBidLog((prev) => {
+      // A chave de cada lance é "hashDaTransação-posiçãoDoLog": única por evento
       const keys = new Set(prev.map((b) => b.key));
       const fresh = items.filter((b) => !keys.has(b.key));
       return fresh.length ? [...prev, ...fresh] : prev;
     });
   }, []);
+  // Horário atual em segundos (mesma unidade do endTime do contrato)
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
 
-  // Refs para que os handlers de eventos sempre vejam o estado mais recente
+  // Refs: os handlers de eventos são criados uma vez e "congelariam" o estado
+  // daquele momento. Com refs, eles sempre leem a conta e a lista mais recentes.
   const accountRef = useRef(account);
   const auctionsRef = useRef(auctions);
-  const seenEvents = useRef(new Set());
+  const seenEvents = useRef(new Set()); // eventos já processados (evita duplicatas)
   accountRef.current = account;
   auctionsRef.current = auctions;
 
+  // A DApp só libera ações quando: há carteira, a rede é a do deploy
+  // e existe de fato um contrato no endereço da factory.
   const ready = !!provider && chainId === DEPLOY_CHAIN_ID && factoryOk === true;
 
-  // Relógio para a contagem regressiva
+  // Relógio da contagem regressiva: atualiza "now" a cada segundo
   useEffect(() => {
     const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
-    return () => clearInterval(id);
+    return () => clearInterval(id); // cleanup: para o relógio ao desmontar
   }, []);
 
   // ------------------------------------------------------------------
-  // Toasts e painel de atividade
+  // Toasts e painel de atividade (as "reações" visuais aos eventos)
   // ------------------------------------------------------------------
+
+  // Mostra uma notificação e a remove sozinha depois de 6 segundos
   const pushToast = useCallback((text, kind = "info") => {
     const id = `${Date.now()}-${Math.random()}`;
     setToasts((t) => [...t, { id, text, kind }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 6000);
   }, []);
 
+  // Fecha uma notificação ao clicar nela
   const dismissToast = useCallback((id) => {
     setToasts((t) => t.filter((x) => x.id !== id));
   }, []);
 
+  // Adiciona uma linha no topo do painel "Atividade recente" (máximo de 50)
   const pushActivity = useCallback((entry) => {
     setActivity((a) =>
       [{ id: `${Date.now()}-${Math.random()}`, time: new Date(), ...entry }, ...a].slice(0, 50)
     );
   }, []);
 
+  // Faz o card de um leilão piscar (o AuctionCard observa esse contador)
   const pulse = useCallback((address) => {
     const key = address.toLowerCase();
     setPulses((p) => ({ ...p, [key]: (p[key] ?? 0) + 1 }));
   }, []);
 
   // ------------------------------------------------------------------
-  // Carteira e rede
+  // 1. Carteira e rede
   // ------------------------------------------------------------------
   useEffect(() => {
     if (!hasWallet) return;
     const eth = window.ethereum;
 
-    // Restaura a conexão sem abrir popup
+    // Restaura a conexão sem abrir popup: eth_accounts só devolve contas
+    // que o usuário já autorizou antes neste site
     eth.request({ method: "eth_accounts" }).then((accs) => setAccount(accs[0] ?? null));
     eth.request({ method: "eth_chainId" }).then((id) => setChainId(Number(id)));
 
+    // Reage a mudanças feitas na própria MetaMask
     const onAccounts = (accs) => setAccount(accs[0] ?? null);
     // Recomendação da MetaMask: recarregar a página ao trocar de rede
     const onChain = () => window.location.reload();
@@ -130,6 +167,7 @@ export default function App() {
     };
   }, [hasWallet]);
 
+  // Botão "Conectar MetaMask": eth_requestAccounts abre o pedido de permissão
   const connect = useCallback(async () => {
     if (!hasWallet) {
       pushToast("MetaMask não encontrada. Instale a extensão para continuar.", "error");
@@ -145,6 +183,7 @@ export default function App() {
     }
   }, [hasWallet, pushToast]);
 
+  // Botão "Trocar para Sepolia" do aviso de rede errada
   const handleSwitch = useCallback(async () => {
     try {
       await switchNetwork(DEPLOY_CHAIN_ID);
@@ -153,14 +192,15 @@ export default function App() {
     }
   }, [pushToast]);
 
-  // Verifica se a factory existe na rede atual
+  // Verifica se a factory existe na rede atual.
+  // getCode devolve o bytecode guardado no endereço; "0x" significa "nenhum contrato aqui".
   useEffect(() => {
     if (!provider || chainId === null) return;
     if (chainId !== DEPLOY_CHAIN_ID) {
       setFactoryOk(false);
       return;
     }
-    let cancelled = false;
+    let cancelled = false; // evita atualizar o estado se a rede mudar no meio da consulta
     provider
       .getCode(FACTORY_ADDRESS)
       .then((code) => !cancelled && setFactoryOk(code !== "0x"))
@@ -171,12 +211,15 @@ export default function App() {
   }, [provider, chainId]);
 
   // ------------------------------------------------------------------
-  // Leitura de dados (factory -> getAllAuctionsInfo / getAuctionInfo)
+  // 2. Leitura de dados (grátis: funções view, sem assinatura)
+  //    Requisito "factory interage com os filhos": a factory chama getInfo()
+  //    em cada leilão e devolve tudo de uma vez.
   // ------------------------------------------------------------------
   const loadAuctions = useCallback(async () => {
     if (!ready) return;
     setLoading(true);
     try {
+      // Contract com o PROVIDER como runner = só leitura
       const infos = await getFactory(provider).getAllAuctionsInfo();
       setAuctions(infos.map(parseInfo));
     } catch (err) {
@@ -186,11 +229,13 @@ export default function App() {
     }
   }, [ready, provider, pushToast]);
 
+  // Lê pendingReturns(conta) de um leilão: decide se o card mostra "Retirar lance"
   const refreshPending = useCallback(
     async (address) => {
       const acc = accountRef.current;
       if (!provider || !acc) return;
       try {
+        // Leitura de um mapping público: o Solidity gerou a função pendingReturns(address)
         const value = await getAuction(address, provider).pendingReturns(acc);
         setPending((p) => ({ ...p, [address.toLowerCase()]: value }));
       } catch {
@@ -200,7 +245,8 @@ export default function App() {
     [provider]
   );
 
-  // Atualiza um único card, consultando o leilão através da factory
+  // Atualiza um único card, consultando o leilão através da factory (getAuctionInfo).
+  // Usado quando chega um evento: não precisa recarregar a lista inteira.
   const refreshAuction = useCallback(
     async (address) => {
       if (!provider) return;
@@ -209,8 +255,8 @@ export default function App() {
         setAuctions((list) => {
           const exists = list.some((a) => sameAddress(a.address, address));
           return exists
-            ? list.map((a) => (sameAddress(a.address, address) ? info : a))
-            : [...list, info];
+            ? list.map((a) => (sameAddress(a.address, address) ? info : a)) // substitui o card
+            : [...list, info]; // leilão novo: adiciona no fim
         });
         refreshPending(address);
       } catch (err) {
@@ -220,12 +266,17 @@ export default function App() {
     [provider, refreshPending]
   );
 
+  // Carrega a lista assim que a DApp fica "ready"
   useEffect(() => {
     loadAuctions();
   }, [loadAuctions]);
 
-  // Recarrega os saldos pendentes ao trocar de conta ou de lista
+  // auctionKey: texto com os endereços de todos os leilões ("0xA,0xB,...").
+  // Muda só quando entra ou sai um leilão, então serve de gatilho para
+  // reinscrever os listeners e reler o histórico.
   const auctionKey = useMemo(() => auctions.map((a) => a.address).join(","), [auctions]);
+
+  // Recarrega os saldos pendentes ao trocar de conta ou de lista
   useEffect(() => {
     setPending({});
     if (!account) return;
@@ -235,25 +286,31 @@ export default function App() {
       .forEach((addr) => refreshPending(addr));
   }, [account, auctionKey, refreshPending]);
 
-  // Histórico de lances: o contrato guarda só o MAIOR lance de cada leilão, então
-  // lemos na blockchain todos os eventos NewBid emitidos desde o deploy da factory.
-  // Serve para o volume total, o número de lances e a aba "Meus lances".
+  // ------------------------------------------------------------------
+  // 3. Histórico de lances (eventos passados)
+  //    O contrato guarda só o MAIOR lance de cada leilão, então lemos na
+  //    blockchain todos os eventos NewBid emitidos desde o deploy da factory.
+  //    Serve para o volume total, o número de lances e a aba "Meus lances".
+  // ------------------------------------------------------------------
   useEffect(() => {
     if (!ready || !auctionKey) return;
     let cancelled = false;
     provider
       .getLogs({
-        address: auctionKey.split(","),
-        topics: [NEW_BID_TOPIC],
-        fromBlock: DEPLOY_BLOCK,
+        address: auctionKey.split(","), // de quais contratos (todos os leilões)
+        topics: [NEW_BID_TOPIC], // qual evento (só NewBid)
+        fromBlock: DEPLOY_BLOCK, // desde o deploy (não precisa varrer a rede toda)
         toBlock: "latest",
       })
       .then((logs) => {
         if (cancelled) return;
+        // Cada log tem: address (quem emitiu), topics (assinatura + campos indexed)
+        // e data (campos não indexados, codificados em hexadecimal)
         mergeBids(
           logs.map((log) => ({
             key: `${log.transactionHash}-${log.index}`,
             auction: log.address.toLowerCase(),
+            // topics[1] = bidder, em 32 bytes; os 20 bytes finais são o endereço
             bidder: getAddress(dataSlice(log.topics[1], 12)), // bidder é indexed
             amount: BigInt(log.data), // amount é o único campo não indexado
           }))
@@ -265,12 +322,13 @@ export default function App() {
     };
   }, [ready, provider, auctionKey, mergeBids]);
 
-  // Leilões em que a conta conectada deu lance
+  // Leilões em que a conta conectada deu lance (derivado do histórico)
   const myBids = useMemo(
     () => new Set(bidLog.filter((b) => sameAddress(b.bidder, account)).map((b) => b.auction)),
     [bidLog, account]
   );
 
+  // Nome do item de um leilão, para as mensagens ("Novo lance no leilão Bicicleta")
   const nameOf = (address) =>
     auctionsRef.current.find((a) => sameAddress(a.address, address))?.itemName ??
     shortAddress(address);
@@ -279,28 +337,33 @@ export default function App() {
   const isNewEvent = (payload) => {
     const log = payload?.log;
     if (!log) return true;
-    const key = `${log.transactionHash}-${log.index}`;
+    const key = `${log.transactionHash}-${log.index}`; // identidade única do evento
     if (seenEvents.current.has(key)) return false;
     seenEvents.current.add(key);
     return true;
   };
 
   // ------------------------------------------------------------------
-  // Captura de eventos da FACTORY: AuctionCreated e ExpiredAuctionsEnded
+  // 4a. Eventos ao vivo da FACTORY: AuctionCreated e ExpiredAuctionsEnded
+  //     Requisito "a interface captura os eventos e reage a eles".
+  //     contract.on(evento, função): os parâmetros chegam na mesma ordem da
+  //     declaração em Solidity; o último (payload) traz o log bruto.
   // ------------------------------------------------------------------
   useEffect(() => {
     if (!ready) return;
     const factory = getFactory(provider);
 
+    // Nasceu um leilão: adiciona o card, destaca, registra e notifica
     const onCreated = (auction, seller, itemName, endTime, payload) => {
       if (!isNewEvent(payload)) return;
-      refreshAuction(auction);
+      refreshAuction(auction); // lê o leilão novo pela factory
       pulse(auction);
       const text = `Novo leilão criado: "${itemName}" por ${shortAddress(seller)}`;
       pushActivity({ type: "created", text, txHash: payload?.log?.transactionHash });
       pushToast(text, "success");
     };
 
+    // Encerramento em lote feito pela factory
     const onExpiredEnded = (count, payload) => {
       if (!isNewEvent(payload)) return;
       const text = `Encerramento em lote: ${count} leilão(ões) vencido(s) encerrado(s)`;
@@ -319,13 +382,17 @@ export default function App() {
   }, [ready, provider, refreshAuction, pushActivity, pushToast, pulse]);
 
   // ------------------------------------------------------------------
-  // Captura de eventos de CADA AUCTION: NewBid, AuctionEnded, Withdrawal
+  // 4b. Eventos ao vivo de CADA LEILÃO: NewBid, BidRefunded, RefundPending,
+  //     Withdrawal e AuctionEnded.
+  //     Roda de novo sempre que a lista de leilões muda (auctionKey), para
+  //     passar a escutar também os leilões recém-criados.
   // ------------------------------------------------------------------
   useEffect(() => {
     if (!ready || !auctionKey) return;
     const contracts = auctionKey.split(",").map((address) => {
       const auction = getAuction(address, provider);
 
+      // Novo lance: atualiza o card, o histórico, a atividade e notifica
       const onNewBid = (bidder, amount, payload) => {
         if (!isNewEvent(payload)) return;
         refreshAuction(address);
@@ -346,6 +413,7 @@ export default function App() {
         pushToast(text, "info");
       };
 
+      // Leilão encerrado: o card passa para "Encerrado" e mostra o vencedor
       const onEnded = (winner, amount, payload) => {
         if (!isNewEvent(payload)) return;
         refreshAuction(address);
@@ -367,6 +435,7 @@ export default function App() {
           text: `Lance de ${formatEth(amount)} ETH devolvido automaticamente a ${shortAddress(bidder)} ("${nameOf(address)}")`,
           txHash: payload?.log?.transactionHash,
         });
+        // Só notifica quem recebeu a devolução
         if (mine) {
           pushToast(
             `Seu lance de ${formatEth(amount)} ETH em "${nameOf(address)}" foi superado e devolvido automaticamente.`,
@@ -378,7 +447,7 @@ export default function App() {
       // Devolução automática falhou: valor ficou disponível para "Retirar lance"
       const onRefundPending = (bidder, amount, payload) => {
         if (!isNewEvent(payload)) return;
-        refreshPending(address);
+        refreshPending(address); // faz o botão "Retirar lance" aparecer
         pushActivity({
           type: "withdraw",
           text: `Devolução automática de ${formatEth(amount)} ETH para ${shortAddress(bidder)} falhou: valor disponível para retirada`,
@@ -389,14 +458,16 @@ export default function App() {
         }
       };
 
+      // Alguém retirou o valor pendente (plano B)
       const onWithdrawal = (bidder, amount, payload) => {
         if (!isNewEvent(payload)) return;
-        refreshPending(address);
+        refreshPending(address); // o botão "Retirar lance" some
         const text = `${shortAddress(bidder)} retirou ${formatEth(amount)} ETH do leilão "${nameOf(address)}"`;
         pushActivity({ type: "withdraw", text, txHash: payload?.log?.transactionHash });
         if (sameAddress(bidder, accountRef.current)) pushToast(text, "success");
       };
 
+      // Inscreve os 5 ouvintes neste leilão
       auction.on("NewBid", onNewBid);
       auction.on("AuctionEnded", onEnded);
       auction.on("Withdrawal", onWithdrawal);
@@ -405,6 +476,8 @@ export default function App() {
       return auction;
     });
 
+    // Cleanup: ao mudar a lista ou desmontar, remove todos os ouvintes antigos
+    // (senão eles continuariam rodando e duplicando as reações)
     return () => {
       contracts.forEach((c) => c.removeAllListeners());
     };
@@ -412,14 +485,20 @@ export default function App() {
   }, [ready, provider, auctionKey, refreshAuction, refreshPending, pushActivity, pushToast, pulse, mergeBids]);
 
   // ------------------------------------------------------------------
-  // Transações
+  // 5. Transações (escrita: custam gás e precisam de assinatura)
   // ------------------------------------------------------------------
-  /** Envia uma transação com tratamento de erros padronizado. */
+  /**
+   * Envia uma transação com tratamento de erros padronizado.
+   * buildTx(signer) monta a chamada ao contrato; afterConfirm roda depois do bloco.
+   * Devolve true se a transação foi confirmada.
+   */
   const sendTx = useCallback(
     async (buildTx, afterConfirm) => {
+      // Precisa de conta conectada (se não houver, pede para conectar)
       let acc = accountRef.current;
       if (!acc) acc = await connect();
       if (!acc) return false;
+      // Precisa estar na rede do deploy
       if (chainId !== DEPLOY_CHAIN_ID) {
         pushToast(`Troque para a rede ${networkName(DEPLOY_CHAIN_ID)}.`, "error");
         return false;
@@ -435,8 +514,10 @@ export default function App() {
           );
           return false;
         }
+        // Signer = a conta conectada, capaz de assinar (a chave fica na MetaMask)
         const signer = await provider.getSigner();
         pushToast("Confirme a transação na janela da MetaMask...", "info");
+        // 1ª espera: termina quando o usuário assina e a transação é ENVIADA
         const tx = await buildTx(signer);
         pushToast(
           chainId === DEPLOY_CHAIN_ID && chainId !== 31337
@@ -444,11 +525,13 @@ export default function App() {
             : "Transação enviada, aguardando confirmação...",
           "info"
         );
+        // 2ª espera: termina quando a transação ENTRA EM UM BLOCO
         await tx.wait();
         pushToast("Transação confirmada na blockchain.", "success");
         afterConfirm?.();
         return true;
       } catch (err) {
+        // require que falhou, recusa na MetaMask, falta de saldo...
         pushToast(parseError(err), "error");
         return false;
       }
@@ -456,6 +539,8 @@ export default function App() {
     [connect, chainId, provider, pushToast]
   );
 
+  // "Criar leilão": factory.createAuction (requisito Contract Factory).
+  // O lance mínimo vai em wei e a duração em segundos, como o contrato espera.
   const handleCreate = ({ name, description, minBid, minutes }) =>
     sendTx(
       (signer) =>
@@ -468,24 +553,28 @@ export default function App() {
       loadAuctions
     );
 
+  // "Dar lance": auction.bid() com { value } = o ETH enviado (vira msg.value no contrato)
   const handleBid = (address, valueEth) =>
     sendTx(
       (signer) => getAuction(address, signer).bid({ value: parseEther(valueEth) }),
       () => refreshAuction(address)
     );
 
+  // "Retirar lance": auction.withdraw() (plano B, quando a devolução automática falhou)
   const handleWithdraw = (address) =>
     sendTx(
       (signer) => getAuction(address, signer).withdraw(),
       () => refreshPending(address)
     );
 
+  // "Encerrar" (vendedor): auction.end() paga o maior lance ao vendedor
   const handleEnd = (address) =>
     sendTx(
       (signer) => getAuction(address, signer).end(),
       () => refreshAuction(address)
     );
 
+  // "Encerrar vencidos": factory.endExpiredAuctions() chama end() em cada filho vencido
   const handleEndExpired = async () => {
     setEndingExpired(true);
     await sendTx(async (signer) => {
@@ -500,8 +589,11 @@ export default function App() {
   };
 
   // ------------------------------------------------------------------
-  // Renderização
+  // 6. Renderização: dados derivados e JSX
   // ------------------------------------------------------------------
+
+  // Status calculado no site: encerrado (ended), vencido (prazo passou mas
+  // ninguém chamou end) ou ativo. Usa o relógio do computador.
   const statusOf = (a) => (a.ended ? "ended" : now >= a.endTime ? "expired" : "active");
   const expiredCount = auctions.filter((a) => statusOf(a) === "expired").length;
   const pendingOf = (a) => pending[a.address.toLowerCase()] ?? 0n;
@@ -512,6 +604,7 @@ export default function App() {
     sameAddress(a.highestBidder, account) ||
     pendingOf(a) > 0n;
 
+  // Regra de cada aba
   const inTab = {
     all: () => true,
     // Todos os leilões em que a conta deu lance, em qualquer status (use os filtros para separar)
@@ -520,11 +613,13 @@ export default function App() {
   };
   const tabCount = (key) => auctions.filter(inTab[key]).length;
 
+  // Lista final exibida: mais novos primeiro, filtrada pela aba e pelo status
   const visible = [...auctions]
     .reverse()
     .filter(inTab[tab])
     .filter((a) => filter === "all" || statusOf(a) === filter);
 
+  // Mensagem quando a lista está vazia, de acordo com a aba e o filtro
   const emptyMessage = () => {
     if (tab !== "all" && !account) return "Conecte a MetaMask para ver seus leilões e lances.";
     if (tab === "bids" && filter === "all")
@@ -537,6 +632,7 @@ export default function App() {
 
   return (
     <div className="app">
+      {/* Faixa azul do topo: logo, carteira, texto de apresentação e estatísticas */}
       <section className="hero">
         <Header
           account={account}
@@ -556,6 +652,7 @@ export default function App() {
               encerramento.
             </p>
           </div>
+          {/* Estatísticas: as duas primeiras vêm da factory; volume e lances vêm do histórico de eventos */}
           <dl className="stats">
             <div>
               <dt>Ativos agora</dt>
@@ -581,6 +678,7 @@ export default function App() {
       </section>
 
       <main className="container">
+        {/* Avisos: sem MetaMask, ou factory inexistente na rede atual */}
         {!hasWallet && (
           <div className="notice notice-error">
             Para usar a DApp instale a extensão{" "}
@@ -599,6 +697,7 @@ export default function App() {
         )}
 
         <div className="layout">
+          {/* Coluna principal: abas, filtros e cards */}
           <section className="main-col">
             <nav className="tabs" role="tablist">
               {Object.entries(TABS).map(([key, label]) => (
@@ -630,6 +729,7 @@ export default function App() {
                 ))}
               </div>
               <div className="toolbar-actions">
+                {/* Recarrega a lista lendo a factory de novo */}
                 <button
                   className="btn btn-ghost btn-icon"
                   onClick={loadAuctions}
@@ -639,6 +739,7 @@ export default function App() {
                 >
                   <IconRefresh size={16} className={loading ? "spin" : undefined} />
                 </button>
+                {/* Encerramento em lote pela factory (qualquer pessoa pode chamar) */}
                 <button
                   className="btn btn-outline"
                   onClick={handleEndExpired}
@@ -677,6 +778,7 @@ export default function App() {
               </div>
             )}
 
+            {/* Um card por leilão. As ações do card chamam as funções handle* acima */}
             <div className="grid">
               {visible.map((a) => (
                 <AuctionCard
@@ -696,6 +798,7 @@ export default function App() {
             </div>
           </section>
 
+          {/* Coluna lateral: formulário de criação e painel de eventos */}
           <aside className="side-col">
             <CreateAuctionForm onCreate={handleCreate} disabled={!ready} />
             <ActivityPanel items={activity} chainId={chainId} onClear={() => setActivity([])} />
@@ -703,6 +806,7 @@ export default function App() {
         </div>
       </main>
 
+      {/* Rodapé com o endereço da factory e link para o Etherscan */}
       <footer className="footer">
         <div className="footer-inner">
           <div className="footer-brand">
@@ -723,6 +827,7 @@ export default function App() {
         </div>
       </footer>
 
+      {/* Notificações flutuantes */}
       <Toasts items={toasts} onDismiss={dismissToast} />
     </div>
   );
